@@ -1,5 +1,7 @@
 package com.zifang.z.beat.pipeline;
 
+import com.zifang.util.core.lang.NumberUtil;
+import com.zifang.util.core.lang.StringUtil;
 import com.zifang.util.json.JsonUtil;
 import com.zifang.z.beat.registry.Checkpoint;
 import com.zifang.z.observer.core.model.LogEvent;
@@ -195,16 +197,10 @@ public final class Spool {
     }
 
     private static String asString(Object v, String fallback) {
-        return v == null ? fallback : String.valueOf(v);
+        return StringUtil.toString(v, fallback);
     }
 
     private static long asLong(Object v, long fallback) {
-        if (v instanceof Number) return ((Number) v).longValue();
-        if (v == null) return fallback;
-        try {
-            return Long.parseLong(String.valueOf(v).trim());
-        } catch (NumberFormatException e) {
-            return fallback;
-        }
+        return NumberUtil.toLong(v, fallback);
     }
 }
