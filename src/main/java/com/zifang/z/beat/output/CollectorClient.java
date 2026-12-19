@@ -21,9 +21,7 @@ import java.util.Collections;
  * <p>用 Java Socket 同步写而不是 Netty 异步上报：z-beat 的发送线程本身就在
  * 「发成功才推进位点」的语义上工作，同步等待写完成/异常才能判断这一批是否成功。</p>
  */
-public final class CollectorClient implements Closeable {
-
-    private static final byte[] EMPTY = new byte[0];
+public final class CollectorClient implements OutputClient {
 
     private final String host;
     private final int port;
@@ -51,6 +49,12 @@ public final class CollectorClient implements Closeable {
         return socket != null && socket.isConnected() && !socket.isClosed();
     }
 
+    @Override
+    public String name() {
+        return "observer:" + host + ":" + port;
+    }
+
+    @Override
     public synchronized void sendLogs(LogBatch batch) throws IOException {
         if (batch == null) {
             throw new IllegalArgumentException("batch 必填");
@@ -59,6 +63,7 @@ public final class CollectorClient implements Closeable {
         sendFrame(FrameType.LOG_BATCH, body);
     }
 
+    @Override
     public synchronized void sendHeartbeat(String instanceId) throws IOException {
         if (instanceId == null || instanceId.isEmpty()) {
             throw new IllegalArgumentException("instanceId 必填");

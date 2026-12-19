@@ -1,33 +1,42 @@
 # z-beat 日志采集代理
 
-服务器侧的 Beats 等价物：常驻进程，按 glob 持续吃本机日志文件，按批次通过
-**z-observer 私有帧协议**发送到远端的 `z-observer-admin` 收端。
+服务器侧的轻量采集代理（Beats 等价物）：常驻进程，多种输入持续采集日志，
+经过统一事件管线可靠发送到一个或多个输出端，支持磁盘 spool 缓冲、热重载与远端配置拉取。
 
 ## 基本信息
 
 | 项 | 值 |
 |---|---|
 | 父项目 | `io.github.yuku123:z-boot-parent:1.2.6` |
-| 本仓坐标 | `io.github.yuku123:z-beat:1.0.0` |
+| 本仓坐标 | `io.github.yuku123:z-beat:2.0.0` |
 | 产物 | 可执行 fat jar `target/z-beat.jar`（`java -jar target/z-beat.jar -c z-beat.json`） |
 | 依赖 | `z-observer-core`（帧协议/鉴权/日志模型）、`z-util-parser-json`；无 Spring、无 Netty |
 
-## 它解决什么
+## 能力
 
-- **采集**：按 glob 持续 tail 日志文件（支持 `*`、`?`、`**` 递归、多路径、多输入），
-  只发完整行，重启从确认位点续读。
-- **解析**：可选多行合并（按起始行正则切分，支持 `negate` / `maxLines` / `timeoutMs`）；
-  可选 JSON 日志抽取 `message` / `level` / `timestamp`，其余顶层键进 `fields`。
-- **可靠发送**：有界队列 + 单发送线程；批次发送成功后才推进并落盘位点
-  ⇒ 至少一次语义（崩溃重启宁可重发不漏发）；发送失败指数退避重试，
-  队列满时采集侧阻塞形成背压，不静默丢数据。
-- **轮转/截断**：文件被替换（`fileKey` 变化）先冲旧文件尾巴再从新文件头读；
-  文件被截断（size < 已读位点）归零重读。
-- **协议一致**：直接复用 `z-observer-core` 的 `FrameCodec` / `CollectorAuth` / `LogBatch`，
-  与收端同一份实现：连接第一帧发 `AUTH`（nonce + HMAC-SHA256），密钥只从环境变量或文件读，
-  配置里不放明文密钥。
-- **可观测**：周期 `HEARTBEAT`；本地 HTTP 状态口（默认 `127.0.0.1:5066`）
-  提供 `GET /`、`GET /stats`、`GET /health`。
+- **输入（`inputs[].type`）**
+  - `log`：按 glob 持续 tail 文件（支持 `*`、`?`、`**` 递归、多路径），只发完整行，
+    重启从确认位点续读；可选多行合并与 JSON 日志字段抽取。
+  - `syslog`：UDP/TCP 监听，解析 RFC5424 / RFC3164（含 PRI、主机、应用、pid、时间戳、facility/severity）。
+  - `journald`：跟随 `journalctl -f -o json`（命令可覆盖），映射 `MESSAGE`/`PRIORITY`/`__REALTIME_TIMESTAMP` 等字段。
+  - `exec`：按 `intervalMs` 周期执行命令，采集 stdout 每行（可配 JSON 解析与字段）。
+- **输出（`outputs[]`，多输出扇出）**
+  - `observer`：z-observer 私有帧协议（`AUTH` nonce + HMAC-SHA256，`LOG_BATCH` + `HEARTBEAT`）；
+  - `http`：HTTP POST JSON（兼容 `/api/logs/ingest`），支持 Bearer token / 自定义认证头；
+  - 兼容旧配置里单个 `output` 对象。
+- **可靠发送与磁盘 spool**
+  - 有界队列 + 单发送线程；批次成功后才推进并落盘位点（至少一次）；
+  - 输出失败时指数退避重试，队列数据持续落盘到 spool 目录（临时文件 + 原子替换），
+    输出恢复后优先回放 spool；spool 达到上限才阻塞采集形成背压，不静默丢事件；
+  - 停机宽限期内未发完的批次写入 spool，下次启动重放。
+- **轮转/截断**：`fileKey` 变化先冲旧文件尾巴再读新文件；`size < 位点` 归零重读。
+- **热重载与远端配置**
+  - `POST /status 口 /reload` 或 `SIGHUP` 重新加载本地配置文件（仅允许变更 `inputs`；
+    运行期指纹（instanceId / outputs / registry / spool / http）变化会被拒绝并保持旧配置）；
+  - `remoteConfig.url` 定期拉取远端配置 JSON，成功后更新本地缓存；拉取失败回退最近一次
+    落盘的 last-good 缓存。
+- **可观测**：本地 HTTP 状态口（默认 `127.0.0.1:5066`）提供 `GET /`、`GET /stats`、
+  `GET /health`，以及 `POST /reload`。
 
 ## 配置
 
@@ -57,18 +66,33 @@
 | 配置 | 默认 | 说明 |
 |---|---|---|
 | `instanceId` | 主机名 | 上报批次与心跳里的实例标识 |
-| `output.host` / `output.port` | 必填 / `14300` | 收端采集口 |
-| `output.authTokenEnv` | `Z_BEAT_COLLECTOR_TOKEN` | 共享密钥所在环境变量（也兼容同名 JVM 系统属性）；空串=不用环境变量 |
-| `output.authTokenFile` | 空 | 密钥文件（去首尾空白）；与 env 二选一，env 优先 |
-| `output.batchSize` | `512` | 单批最多事件数 |
-| `output.flushIntervalMs` | `1000` | 无新数据时最长攒批等待 |
-| `output.maxBatchBytes` | `1048576` | 单批估算字节预算（硬上限受帧体 4MB 约束） |
-| `output.retryBackoffMs` / `maxRetryBackoffMs` | `500` / `30000` | 失败重试退避 |
-| `output.heartbeatIntervalMs` | `10000` | 心跳间隔 |
+| `output` / `outputs` | 必填 | 单输出兼容字段 / 多输出数组 |
+| `outputs[].type` | 由字段推断 | `observer`（有 host/port）或 `http`（有 url） |
+| `outputs[].host` / `port` | 必填 / `14300` | observer 收端采集口 |
+| `outputs[].url` | 必填（http） | HTTP 输出地址，如 `http://127.0.0.1:8080/api/logs/ingest` |
+| `outputs[].authTokenEnv` | `Z_BEAT_COLLECTOR_TOKEN` | 共享密钥/令牌所在环境变量（兼容同名 JVM 系统属性；空串=不用环境变量） |
+| `outputs[].authTokenFile` | 空 | 密钥文件（去首尾空白）；与 env 二选一，env 优先 |
+| `outputs[].authHeader` | `Authorization` | HTTP 输出认证头名，值为 `Bearer <token>` |
+| `outputs[].headers` | `{}` | HTTP 输出附加请求头 |
+| `outputs[].batchSize` | `512` | 单批最多事件数 |
+| `outputs[].flushIntervalMs` | `1000` | 无新数据时最长攒批等待 |
+| `outputs[].maxBatchBytes` | `1048576` | 单批估算字节预算（硬上限受帧体 4MB 约束） |
+| `outputs[].retryBackoffMs` / `maxRetryBackoffMs` | `500` / `30000` | 失败重试退避 |
+| `outputs[].heartbeatIntervalMs` | `10000` | 心跳间隔 |
 | `registry.path` | `data/registry.json` | 文件位点登记簿（原子替换落盘） |
+| `spool.enabled` | `true` | 输出失败时落盘缓冲 |
+| `spool.path` | 与 registry 同目录的 `spool` | spool 批次目录 |
+| `spool.maxBytes` / `maxBatches` | 64MB / `10000` | spool 容量上限，超限触发背压 |
 | `http.enabled` / `host` / `port` | `true` / `127.0.0.1` / `5066` | 本地状态口，只绑回环 |
-| `inputs[].id` | `log-N` | 输入标识，同时写入事件 `logger` |
-| `inputs[].paths` | 必填非空 | glob 列表 |
+| `remoteConfig.url` | 空（关闭） | 远端配置 JSON 地址 |
+| `remoteConfig.intervalMs` | `30000` | 拉取间隔 |
+| `remoteConfig.cachePath` | 空 | last-good 配置缓存路径 |
+| `inputs[].id` | `type-N` | 输入标识，同时写入事件 `logger` |
+| `inputs[].type` | `log` | `log` / `syslog` / `journald` / `exec` |
+| `inputs[].paths` | 必填（log） | glob 列表 |
+| `inputs[].protocol` / `host` / `port` | `udp` / `0.0.0.0` / 必填（syslog） | syslog 监听参数（`udp` / `tcp`） |
+| `inputs[].command` | journald 默认 `journalctl -f -o json --no-pager` | journald/exec 命令；字符串按 `/bin/sh -c` 执行 |
+| `inputs[].intervalMs` | `60000` | exec 执行周期 |
 | `inputs[].fields` | `{}` | 每条事件都带的静态字段 |
 | `inputs[].multiline` | 无 | `pattern`、`negate`、`maxLines`、`timeoutMs` |
 | `inputs[].json` | 关闭 | `enabled`、`messageKey`、`levelKey`、`timestampKey` |
@@ -76,7 +100,7 @@
 | `inputs[].closeInactiveMs` | `300000` | 文件静默多久后关闭句柄（并冲刷残留半行/多行） |
 | `inputs[].maxLineBytes` | `1048576` | 无换行长行强制切行的上限 |
 
-事件里固定带 `log.file.path` 与 `log.offset`（该行末尾字节偏移）两个字段。
+事件里固定带 `log.file.path` 与 `log.offset`（文件行末尾字节偏移）字段。
 
 ## 构建与运行
 
@@ -90,23 +114,26 @@ java -jar target/z-beat.jar -c z-beat.json -t
 # 启动
 export Z_BEAT_COLLECTOR_TOKEN=...   # 来自环境变量 / Secret，不进仓
 java -jar target/z-beat.jar -c z-beat.json
+
+# 热重载（改完 inputs 后）
+curl -X POST http://127.0.0.1:5066/reload
 ```
 
 `deploy/z-beat.service` 是 systemd 单元样例（从 `/etc/z-beat/z-beat.env` 注入
 `Z_BEAT_COLLECTOR_TOKEN`）。
 
-## 位点与语义边界
+## 语义边界
 
-- 位点只在批次成功写入收端 socket 之后推进；协议没有应用层 ACK，发送失败以
-  socket 异常/断连为准。崩溃时未确认的批次会在重启后从上次确认位点重读（至少一次）。
+- 位点只在批次成功写入所有输出之后推进；observer 协议没有应用层 ACK，发送失败以
+  socket 异常/断连为准，HTTP 以非 2xx 为准。崩溃时未确认的批次会在重启后从上次确认位点
+  重读或从 spool 回放（至少一次）。
 - 半行（未以换行结尾）不立即发出：等补齐换行、文件静默超时/停机冲刷或轮转/截断时处理。
-- 收端不可用时会持续退避重试，采集侧因队列满而阻塞（背压）；停机时仅给
-  5 秒宽限期冲刷队列，超时放弃的批次不推进位点，下次启动重读。**运行期不会静默丢事件**，
-  只有确定性超帧上限的单条事件才会被丢弃并计入 `droppedEvents`。
+- 运行期不会静默丢事件；只有确定性超帧上限的单条事件会被丢弃并计入 `droppedEvents`。
+- 热重载只改输入集；输出/身份/存储等运行期配置变更需重启进程。
+- 当前未内置 TLS/mTLS 传输与 journald 之外的系统日志原生库；可通过内网/网关或后续扩展接入。
 
 ## 自研边界（下一步可做）
 
-- 目前只有 `log` 文件输入；`journald`、syslog TCP/UDP、Windows Event Log、容器日志路径
-  可在此基础上扩输入类型。
-- 目前只输出到 z-observer 采集口（`LOG_BATCH` + `HEARTBEAT`）；指标/链路/其他
-  输出（Kafka、HTTP、z-mq）是后续扩展点。
+- TLS/mTLS（observer 帧协议与 HTTP 输出）、认证授权与多租户配额；
+- 更多输入类型（Windows Event Log、K8s 容器日志元数据、syslog 更多方言）；
+- 更多输出（Kafka、z-mq、z-search 批量写入）与指标/链路采集。

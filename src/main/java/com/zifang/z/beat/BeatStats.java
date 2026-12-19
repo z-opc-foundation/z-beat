@@ -22,6 +22,10 @@ public final class BeatStats {
     private final AtomicLong queueSize = new AtomicLong();
     private final AtomicLong registrySaves = new AtomicLong();
     private final AtomicLong queueDepth = new AtomicLong();
+    private final AtomicLong spooledEvents = new AtomicLong();
+    private final AtomicLong spoolBatches = new AtomicLong();
+    private final AtomicLong replayedBatches = new AtomicLong();
+    private final AtomicLong spoolPending = new AtomicLong();
 
     private volatile String lastError = "";
     private volatile long lastSendAtMillis = 0L;
@@ -133,6 +137,38 @@ public final class BeatStats {
         registrySaves.incrementAndGet();
     }
 
+    public long spooledEvents() {
+        return spooledEvents.get();
+    }
+
+    public void addSpooled(long n) {
+        spooledEvents.addAndGet(n);
+    }
+
+    public long spoolBatches() {
+        return spoolBatches.get();
+    }
+
+    public void addSpoolBatch() {
+        spoolBatches.incrementAndGet();
+    }
+
+    public long replayedBatches() {
+        return replayedBatches.get();
+    }
+
+    public void addReplayedBatch() {
+        replayedBatches.incrementAndGet();
+    }
+
+    public void setSpoolPending(long n) {
+        spoolPending.set(n);
+    }
+
+    public long spoolPending() {
+        return spoolPending.get();
+    }
+
     public String lastError() {
         return lastError;
     }
@@ -157,6 +193,10 @@ public final class BeatStats {
         m.put("activeFiles", activeFiles.get());
         m.put("queueSize", queueSize.get());
         m.put("registrySaves", registrySaves.get());
+        m.put("spooledEvents", spooledEvents.get());
+        m.put("spoolBatches", spoolBatches.get());
+        m.put("replayedBatches", replayedBatches.get());
+        m.put("spoolPending", spoolPending.get());
         m.put("lastSendAtMillis", lastSendAtMillis);
         m.put("lastError", lastError);
         return m;

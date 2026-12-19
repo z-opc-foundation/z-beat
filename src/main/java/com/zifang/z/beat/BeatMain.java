@@ -9,7 +9,7 @@ import java.util.concurrent.CountDownLatch;
 /** z-beat 入口：-c 指定配置，-t 只校验配置，-v 输出版本。 */
 public final class BeatMain {
 
-    public static final String VERSION = "1.0.0";
+    public static final String VERSION = "2.0.0";
 
     public static void main(String[] args) {
         String configPath = System.getenv("Z_BEAT_CONFIG");
@@ -42,17 +42,24 @@ public final class BeatMain {
 
         BeatConfig config;
         try {
-            config = BeatConfig.load(Paths.get(configPath));
-            String token = config.output.resolveAuthToken();
+            Path path = Paths.get(configPath);
+            config = BeatConfig.load(path);
             if (configTest) {
+                StringBuilder outs = new StringBuilder();
+                for (BeatConfig.Output out : config.outputs) {
+                    if (outs.length() > 0) outs.append(',');
+                    outs.append(out.type).append(':').append("http".equals(out.type) ? out.url
+                            : out.host + ":" + out.port);
+                }
                 System.out.println("Config OK: instanceId=" + config.instanceId
                         + " inputs=" + config.inputs.size()
-                        + " output=" + config.output.host + ":" + config.output.port
-                        + " auth=" + (token != null ? "configured" : "none")
+                        + " outputs=" + outs
+                        + " auth=" + (config.output.resolveAuthToken() != null ? "configured" : "none")
+                        + " spool=" + (config.spool.enabled ? config.spool.path : "disabled")
                         + " registry=" + config.registry.path);
                 return;
             }
-            run(config);
+            run(config, path);
         } catch (IllegalArgumentException e) {
             System.err.println("配置错误: " + e.getMessage());
             System.exit(1);
@@ -62,8 +69,8 @@ public final class BeatMain {
         }
     }
 
-    private static void run(BeatConfig config) throws Exception {
-        BeatAgent agent = new BeatAgent(config);
+    private static void run(BeatConfig config, Path configPath) throws Exception {
+        BeatAgent agent = new BeatAgent(config, configPath);
         CountDownLatch stopped = new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             try {
@@ -72,11 +79,17 @@ public final class BeatMain {
                 stopped.countDown();
             }
         }, "z-beat-shutdown"));
+        // SIGHUP 触发热重载本地配置（远端配置由 remoteConfig 定时拉取）
+        try {
+            sun.misc.Signal.handle(new sun.misc.Signal("HUP"), sig -> agent.reloadNow());
+        } catch (Throwable ignored) {
+            // 非 POSIX 运行时无 SIGHUP
+        }
         agent.start();
         System.out.println("z-beat " + VERSION + " started: instanceId=" + config.instanceId
                 + " inputs=" + config.inputs.size()
-                + " output=" + config.output.host + ":" + config.output.port
-                + " auth=" + (agent.config().output.resolveAuthToken() != null ? "configured" : "none")
+                + " outputs=" + config.outputs.size()
+                + " spool=" + (config.spool.enabled ? config.spool.path : "disabled")
                 + " httpPort=" + agent.statusPort());
         stopped.await();
     }

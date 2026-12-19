@@ -1,19 +1,32 @@
 {
   "instanceId": "web-01",
-  "output": {
-    "host": "127.0.0.1",
-    "port": 14300,
-    "authTokenEnv": "Z_BEAT_COLLECTOR_TOKEN",
-    "connectTimeoutMs": 3000,
-    "batchSize": 512,
-    "flushIntervalMs": 1000,
-    "maxBatchBytes": 1048576,
-    "retryBackoffMs": 500,
-    "maxRetryBackoffMs": 30000,
-    "heartbeatIntervalMs": 10000
-  },
+  "outputs": [
+    {
+      "type": "observer",
+      "host": "127.0.0.1",
+      "port": 14300,
+      "authTokenEnv": "Z_BEAT_COLLECTOR_TOKEN",
+      "batchSize": 512,
+      "flushIntervalMs": 1000,
+      "maxBatchBytes": 1048576,
+      "retryBackoffMs": 500,
+      "maxRetryBackoffMs": 30000,
+      "heartbeatIntervalMs": 10000
+    }
+  ],
   "registry": {
     "path": "data/registry.json"
+  },
+  "spool": {
+    "enabled": true,
+    "path": "data/spool",
+    "maxBytes": 67108864,
+    "maxBatches": 10000
+  },
+  "remoteConfig": {
+    "url": "",
+    "intervalMs": 30000,
+    "cachePath": "data/remote-config.json"
   },
   "http": {
     "enabled": true,
@@ -46,6 +59,16 @@
       "scanIntervalMs": 1000,
       "closeInactiveMs": 300000,
       "maxLineBytes": 1048576
+    },
+    {
+      "type": "syslog",
+      "id": "syslog-udp",
+      "protocol": "udp",
+      "host": "0.0.0.0",
+      "port": 5514,
+      "fields": {
+        "service": "syslog"
+      }
     }
   ]
 }

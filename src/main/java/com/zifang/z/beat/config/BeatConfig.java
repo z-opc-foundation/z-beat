@@ -7,6 +7,7 @@ import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -16,22 +17,32 @@ import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
 /**
- * z-beat 配置：一个 JSON 文件描述本机要持续吃哪些文件、发到哪里、状态存在哪。
+ * z-beat 配置：实例标识、输入源列表、输出列表、位点/落盘盘存、状态口与远端配置拉取。
+ *
+ * <p>{@code output} 单输出写法保持兼容；{@code outputs} 数组支持同时投递到多个承载
+ * （z-observer 帧协议 / HTTP）。批处理参数以第一个输出为准。</p>
  */
 public final class BeatConfig {
 
     public final String instanceId;
+    /** 第一个输出（兼容旧配置读写点）。 */
     public final Output output;
+    public final List<Output> outputs;
     public final Registry registry;
+    public final Spool spool;
     public final Http http;
+    public final RemoteConfig remoteConfig;
     public final List<LogInput> inputs;
 
-    private BeatConfig(String instanceId, Output output, Registry registry, Http http,
-                       List<LogInput> inputs) {
+    private BeatConfig(String instanceId, Output output, List<Output> outputs, Registry registry,
+                       Spool spool, Http http, RemoteConfig remoteConfig, List<LogInput> inputs) {
         this.instanceId = instanceId;
         this.output = output;
+        this.outputs = Collections.unmodifiableList(outputs);
         this.registry = registry;
+        this.spool = spool;
         this.http = http;
+        this.remoteConfig = remoteConfig;
         this.inputs = Collections.unmodifiableList(inputs);
     }
 
@@ -40,10 +51,14 @@ public final class BeatConfig {
             throw new IllegalArgumentException("配置文件路径不能为空");
         }
         String text = new String(Files.readAllBytes(path), StandardCharsets.UTF_8);
-        String trimmed = text.trim();
-        if (trimmed.isEmpty()) {
-            throw new IllegalArgumentException("配置文件为空: " + path);
+        return fromText(text, "配置文件为空: " + path);
+    }
+
+    public static BeatConfig fromText(String text, String emptyMessage) {
+        if (text == null || text.trim().isEmpty()) {
+            throw new IllegalArgumentException(emptyMessage);
         }
+        String trimmed = text.trim();
         try {
             // parseToMap 把嵌套对象解析成 JsonObject（不是 Map），先 toPlainValue 转成纯 Map/List 再取配置。
             Object plain = JsonUtil.toPlainValue(JsonUtil.parse(trimmed));
@@ -69,9 +84,28 @@ public final class BeatConfig {
         if (instanceId.trim().isEmpty()) {
             throw new IllegalArgumentException("instanceId 不能为空");
         }
-        Output output = Output.fromMap(map(root, "output"));
+        List<Output> outputs = new ArrayList<>();
+        Object outputsObj = root.get("outputs");
+        if (outputsObj != null) {
+            if (!(outputsObj instanceof List) || ((List<?>) outputsObj).isEmpty()) {
+                throw new IllegalArgumentException("outputs 必须是非空数组");
+            }
+            int idx = 0;
+            for (Object item : (List<Object>) outputsObj) {
+                if (!(item instanceof Map)) {
+                    throw new IllegalArgumentException("outputs[" + idx + "] 必须是对象");
+                }
+                outputs.add(Output.fromMap((Map<String, Object>) item, idx));
+                idx++;
+            }
+        } else {
+            outputs.add(Output.fromMap(map(root, "output"), 0));
+        }
+        Output primary = outputs.get(0);
         Registry registry = Registry.fromMap(map(root, "registry"));
+        Spool spool = Spool.fromMap(map(root, "spool"), registry.path);
         Http http = Http.fromMap(map(root, "http"));
+        RemoteConfig remoteConfig = RemoteConfig.fromMap(map(root, "remoteConfig"));
 
         Object inputsObj = root.get("inputs");
         if (!(inputsObj instanceof List)) {
@@ -84,17 +118,20 @@ public final class BeatConfig {
                 throw new IllegalArgumentException("inputs[" + idx + "] 必须是对象");
             }
             Map<String, Object> m = (Map<String, Object>) item;
-            String type = str(m, "type", "log");
-            if (!"log".equalsIgnoreCase(type)) {
-                throw new IllegalArgumentException("inputs[" + idx + "].type 暂只支持 log，收到: " + type);
+            String type = str(m, "type", "log").trim().toLowerCase();
+            if (!type.equals("log") && !type.equals("syslog") && !type.equals("journald")
+                    && !type.equals("exec")) {
+                throw new IllegalArgumentException(
+                        "inputs[" + idx + "].type 只支持 log/syslog/journald/exec，收到: " + type);
             }
-            inputs.add(LogInput.fromMap(m, idx));
+            inputs.add(LogInput.fromMap(m, idx, type));
             idx++;
         }
         if (inputs.isEmpty()) {
             throw new IllegalArgumentException("inputs 至少包含一个输入");
         }
-        return new BeatConfig(instanceId, output, registry, http, inputs);
+        return new BeatConfig(instanceId.trim(), primary, outputs, registry, spool, http,
+                remoteConfig, inputs);
     }
 
     private static String defaultHostname() {
@@ -106,10 +143,14 @@ public final class BeatConfig {
     }
 
     public static final class Output {
+        public final String type; // observer | http
         public final String host;
         public final int port;
+        public final String url;
         public final String authTokenEnv;
         public final String authTokenFile;
+        public final String authHeader;
+        public final Map<String, String> headers;
         public final int connectTimeoutMs;
         public final int batchSize;
         public final long flushIntervalMs;
@@ -118,14 +159,19 @@ public final class BeatConfig {
         public final long maxRetryBackoffMs;
         public final long heartbeatIntervalMs;
 
-        private Output(String host, int port, String authTokenEnv, String authTokenFile,
+        private Output(String type, String host, int port, String url, String authTokenEnv,
+                       String authTokenFile, String authHeader, Map<String, String> headers,
                        int connectTimeoutMs, int batchSize, long flushIntervalMs,
                        int maxBatchBytes, long retryBackoffMs, long maxRetryBackoffMs,
                        long heartbeatIntervalMs) {
+            this.type = type;
             this.host = host;
             this.port = port;
+            this.url = url;
             this.authTokenEnv = authTokenEnv;
             this.authTokenFile = authTokenFile;
+            this.authHeader = authHeader;
+            this.headers = Collections.unmodifiableMap(headers);
             this.connectTimeoutMs = connectTimeoutMs;
             this.batchSize = batchSize;
             this.flushIntervalMs = flushIntervalMs;
@@ -135,17 +181,42 @@ public final class BeatConfig {
             this.heartbeatIntervalMs = heartbeatIntervalMs;
         }
 
-        static Output fromMap(Map<String, Object> m) {
-            String host = str(m, "host", "");
-            if (host.trim().isEmpty()) {
-                throw new IllegalArgumentException("output.host 必填");
+        static Output fromMap(Map<String, Object> m, int index) {
+            String type = str(m, "type", "").trim().toLowerCase();
+            if (type.isEmpty()) {
+                type = !str(m, "url", "").trim().isEmpty() ? "http" : "observer";
             }
+            if (!type.equals("observer") && !type.equals("http")) {
+                throw new IllegalArgumentException("outputs[" + index + "].type 只支持 observer/http，收到: " + type);
+            }
+            String host = str(m, "host", "").trim();
             int port = intVal(m, "port", 14300);
-            if (port <= 0 || port > 65535) {
-                throw new IllegalArgumentException("output.port 非法: " + port);
+            String url = str(m, "url", "").trim();
+            if (type.equals("observer")) {
+                if (host.isEmpty()) {
+                    throw new IllegalArgumentException("output.host 必填");
+                }
+                if (port <= 0 || port > 65535) {
+                    throw new IllegalArgumentException("output.port 非法: " + port);
+                }
+            } else {
+                if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                    throw new IllegalArgumentException("HTTP 输出 url 必填且必须是 http(s) 地址");
+                }
+                port = 0;
             }
-            String env = str(m, "authTokenEnv", "Z_BEAT_COLLECTOR_TOKEN");
+            String env = str(m, "authTokenEnv", "observer".equals(type) ? "Z_BEAT_COLLECTOR_TOKEN" : "");
             String file = str(m, "authTokenFile", "");
+            String authHeader = str(m, "authHeader", "Authorization");
+            Map<String, String> headers = new LinkedHashMap<>();
+            Object headersObj = m.get("headers");
+            if (headersObj instanceof Map) {
+                for (Map.Entry<?, ?> e : ((Map<?, ?>) headersObj).entrySet()) {
+                    if (e.getKey() != null && e.getValue() != null) {
+                        headers.put(String.valueOf(e.getKey()), String.valueOf(e.getValue()));
+                    }
+                }
+            }
             int connectTimeoutMs = positiveInt(m, "connectTimeoutMs", 3000);
             int batchSize = positiveInt(m, "batchSize", 512);
             long flushIntervalMs = positiveLong(m, "flushIntervalMs", 1000L);
@@ -156,14 +227,14 @@ public final class BeatConfig {
                 maxBackoff = backoff;
             }
             long heartbeat = positiveLong(m, "heartbeatIntervalMs", 10000L);
-            return new Output(host.trim(), port, env == null ? "" : env.trim(),
-                    file == null ? "" : file.trim(), connectTimeoutMs, batchSize,
-                    flushIntervalMs, maxBatchBytes, backoff, maxBackoff, heartbeat);
+            return new Output(type, host, port, url, env == null ? "" : env.trim(),
+                    file == null ? "" : file.trim(), authHeader, headers, connectTimeoutMs,
+                    batchSize, flushIntervalMs, maxBatchBytes, backoff, maxBackoff, heartbeat);
         }
 
         /**
          * 解析共享密钥：只从环境变量或文件读，配置里不放明文密钥。
-         * 返回 null 表示未配置（不发送 AUTH 帧）。
+         * 返回 null 表示未配置。
          */
         public String resolveAuthToken() {
             String value = null;
@@ -177,13 +248,21 @@ public final class BeatConfig {
                 try {
                     value = new String(Files.readAllBytes(Path.of(authTokenFile)), StandardCharsets.UTF_8).trim();
                 } catch (IOException e) {
-                    throw new IllegalArgumentException("读取 output.authTokenFile 失败: " + e.getMessage(), e);
+                    throw new IllegalArgumentException("读取 authTokenFile 失败: " + e.getMessage(), e);
                 }
             }
             if (value == null || value.trim().isEmpty()) {
                 return null;
             }
             return value.trim();
+        }
+
+        /** 用于热重载判定：输出配置是否等价（不比较密钥值，只看密钥来源配置）。 */
+        public String fingerprint() {
+            return type + "|" + host + "|" + port + "|" + url + "|" + authTokenEnv + "|"
+                    + authTokenFile + "|" + authHeader + "|" + headers + "|" + connectTimeoutMs
+                    + "|" + batchSize + "|" + flushIntervalMs + "|" + maxBatchBytes + "|"
+                    + retryBackoffMs + "|" + maxRetryBackoffMs + "|" + heartbeatIntervalMs;
         }
     }
 
@@ -196,6 +275,40 @@ public final class BeatConfig {
 
         static Registry fromMap(Map<String, Object> m) {
             return new Registry(str(m, "path", "data/registry.json"));
+        }
+    }
+
+    public static final class Spool {
+        public final boolean enabled;
+        public final String path;
+        public final long maxBytes;
+        public final int maxBatches;
+
+        private Spool(boolean enabled, String path, long maxBytes, int maxBatches) {
+            this.enabled = enabled;
+            this.path = path;
+            this.maxBytes = maxBytes;
+            this.maxBatches = maxBatches;
+        }
+
+        static Spool fromMap(Map<String, Object> m, String registryPath) {
+            boolean enabled = boolVal(m, "enabled", true);
+            String defaultDir = "data/spool";
+            try {
+                Path reg = Paths.get(registryPath).toAbsolutePath().normalize().getParent();
+                if (reg != null) {
+                    defaultDir = reg.resolve("spool").toString();
+                }
+            } catch (RuntimeException ignored) {
+                // keep default
+            }
+            String path = str(m, "path", defaultDir).trim();
+            if (path.isEmpty()) {
+                path = defaultDir;
+            }
+            long maxBytes = positiveLong(m, "maxBytes", 64L * 1024 * 1024);
+            int maxBatches = positiveInt(m, "maxBatches", 10000);
+            return new Spool(enabled, path, maxBytes, maxBatches);
         }
     }
 
@@ -221,45 +334,90 @@ public final class BeatConfig {
         }
     }
 
+    public static final class RemoteConfig {
+        public final String url;
+        public final long intervalMs;
+        public final String cachePath;
+
+        private RemoteConfig(String url, long intervalMs, String cachePath) {
+            this.url = url;
+            this.intervalMs = intervalMs;
+            this.cachePath = cachePath;
+        }
+
+        static RemoteConfig fromMap(Map<String, Object> m) {
+            String url = str(m, "url", "").trim();
+            if (!url.isEmpty() && !url.startsWith("http://") && !url.startsWith("https://")) {
+                throw new IllegalArgumentException("remoteConfig.url 必须是 http(s) 地址");
+            }
+            long interval = positiveLong(m, "intervalMs", 30000L);
+            String cache = str(m, "cachePath", "").trim();
+            return new RemoteConfig(url, interval, cache);
+        }
+
+        public boolean enabled() {
+            return !url.isEmpty();
+        }
+    }
+
     public static final class LogInput {
         public final String id;
+        public final String type; // log | syslog | journald | exec
+        // file log fields
         public final List<String> paths;
-        public final Map<String, String> fields;
         public final Multiline multiline;
-        public final JsonOptions json;
         public final long scanIntervalMs;
         public final long closeInactiveMs;
         public final int maxLineBytes;
+        // shared fields
+        public final Map<String, String> fields;
+        public final JsonOptions json;
+        // syslog fields
+        public final String protocol;
+        public final String host;
+        public final int port;
+        // process (exec/journald) fields
+        public final List<String> command;
+        public final long intervalMs;
 
-        private LogInput(String id, List<String> paths, Map<String, String> fields,
-                         Multiline multiline, JsonOptions json, long scanIntervalMs,
-                         long closeInactiveMs, int maxLineBytes) {
+        private LogInput(String id, String type, List<String> paths, Multiline multiline,
+                         long scanIntervalMs, long closeInactiveMs, int maxLineBytes,
+                         Map<String, String> fields, JsonOptions json, String protocol,
+                         String host, int port, List<String> command, long intervalMs) {
             this.id = id;
+            this.type = type;
             this.paths = Collections.unmodifiableList(paths);
-            this.fields = Collections.unmodifiableMap(fields);
             this.multiline = multiline;
-            this.json = json;
             this.scanIntervalMs = scanIntervalMs;
             this.closeInactiveMs = closeInactiveMs;
             this.maxLineBytes = maxLineBytes;
+            this.fields = Collections.unmodifiableMap(fields);
+            this.json = json;
+            this.protocol = protocol;
+            this.host = host;
+            this.port = port;
+            this.command = Collections.unmodifiableList(command);
+            this.intervalMs = intervalMs;
         }
 
         @SuppressWarnings("unchecked")
-        static LogInput fromMap(Map<String, Object> m, int index) {
-            String id = str(m, "id", "log-" + index);
-            if (id.trim().isEmpty()) {
+        static LogInput fromMap(Map<String, Object> m, int index, String type) {
+            String id = str(m, "id", type + "-" + index).trim();
+            if (id.isEmpty()) {
                 throw new IllegalArgumentException("inputs[" + index + "].id 不能为空");
             }
-            Object pathsObj = m.get("paths");
-            if (!(pathsObj instanceof List) || ((List<?>) pathsObj).isEmpty()) {
-                throw new IllegalArgumentException("inputs[" + index + "].paths 必须是非空数组");
-            }
             List<String> paths = new ArrayList<>();
-            for (Object p : (List<?>) pathsObj) {
-                if (!(p instanceof String) || ((String) p).trim().isEmpty()) {
-                    throw new IllegalArgumentException("inputs[" + index + "].paths 元素必须是非空字符串");
+            if ("log".equals(type)) {
+                Object pathsObj = m.get("paths");
+                if (!(pathsObj instanceof List) || ((List<?>) pathsObj).isEmpty()) {
+                    throw new IllegalArgumentException("inputs[" + index + "].paths 必须是非空数组");
                 }
-                paths.add(((String) p).trim());
+                for (Object p : (List<?>) pathsObj) {
+                    if (!(p instanceof String) || ((String) p).trim().isEmpty()) {
+                        throw new IllegalArgumentException("inputs[" + index + "].paths 元素必须是非空字符串");
+                    }
+                    paths.add(((String) p).trim());
+                }
             }
             Map<String, String> fields = new LinkedHashMap<>();
             Object fieldsObj = m.get("fields");
@@ -275,8 +433,65 @@ public final class BeatConfig {
             long scanIntervalMs = positiveLong(m, "scanIntervalMs", 1000L);
             long closeInactiveMs = positiveLong(m, "closeInactiveMs", 300000L);
             int maxLineBytes = positiveInt(m, "maxLineBytes", 1024 * 1024);
-            return new LogInput(id.trim(), paths, fields, multiline, json,
-                    scanIntervalMs, closeInactiveMs, maxLineBytes);
+
+            String protocol = str(m, "protocol", "udp").trim().toLowerCase();
+            String host = str(m, "host", "0.0.0.0").trim();
+            int port = intVal(m, "port", 0);
+            if ("syslog".equals(type)) {
+                if (!protocol.equals("udp") && !protocol.equals("tcp")) {
+                    throw new IllegalArgumentException("inputs[" + index + "].protocol 只支持 udp/tcp");
+                }
+                if (port <= 0 || port > 65535) {
+                    throw new IllegalArgumentException("syslog 输入必须配置合法 port，收到: " + port);
+                }
+                if (host.isEmpty()) {
+                    host = "0.0.0.0";
+                }
+            }
+
+            List<String> command = new ArrayList<>();
+            if ("journald".equals(type)) {
+                command.addAll(listOfStrings(m.get("command"),
+                        List.of("journalctl", "-f", "-o", "json", "--no-pager")));
+            } else if ("exec".equals(type)) {
+                command.addAll(listOfStrings(m.get("command"), Collections.emptyList()));
+                if (command.isEmpty()) {
+                    throw new IllegalArgumentException("exec 输入必须配置 command");
+                }
+            }
+            long intervalMs = positiveLong(m, "intervalMs", 60000L);
+            return new LogInput(id, type, paths, multiline, scanIntervalMs, closeInactiveMs,
+                    maxLineBytes, fields, json, protocol, host, port, command, intervalMs);
+        }
+
+        private static List<String> listOfStrings(Object v, List<String> fallback) {
+            if (v == null) {
+                return new ArrayList<>(fallback);
+            }
+            if (v instanceof List) {
+                List<String> out = new ArrayList<>();
+                for (Object o : (List<?>) v) {
+                    if (o != null && !String.valueOf(o).trim().isEmpty()) {
+                        out.add(String.valueOf(o).trim());
+                    }
+                }
+                return out;
+            }
+            String s = String.valueOf(v).trim();
+            if (s.isEmpty()) {
+                return new ArrayList<>(fallback);
+            }
+            return new ArrayList<>(List.of("/bin/sh", "-c", s));
+        }
+
+        /** 用于热重载判定：只看影响输入本身的配置。 */
+        public String fingerprint() {
+            return JsonUtil.toJson(new Object[]{id, type, paths, multiline == null ? null
+                    : multiline.pattern.pattern(), multiline == null ? null : multiline.negate,
+                    multiline == null ? null : multiline.maxLines, multiline == null ? null : multiline.timeoutMs,
+                    scanIntervalMs, closeInactiveMs, maxLineBytes, fields,
+                    json.enabled, json.messageKey, json.levelKey, json.timestampKey,
+                    protocol, host, port, command, intervalMs});
         }
     }
 
@@ -350,8 +565,7 @@ public final class BeatConfig {
     private static String str(Map<String, Object> m, String key, String fallback) {
         Object v = m.get(key);
         if (v == null) return fallback;
-        String s = String.valueOf(v);
-        return s;
+        return String.valueOf(v);
     }
 
     private static int intVal(Map<String, Object> m, String key, int fallback) {

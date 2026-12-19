@@ -11,6 +11,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.Supplier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -25,14 +26,21 @@ public final class StatusHttpServer {
     private final int port;
     private final String instanceId;
     private final BeatStats stats;
+    private final Supplier<Map<String, Object>> reloadHandler;
     private HttpServer server;
     private ExecutorService executor;
 
     public StatusHttpServer(String host, int port, String instanceId, BeatStats stats) {
+        this(host, port, instanceId, stats, null);
+    }
+
+    public StatusHttpServer(String host, int port, String instanceId, BeatStats stats,
+                            Supplier<Map<String, Object>> reloadHandler) {
         this.host = host == null || host.trim().isEmpty() ? "127.0.0.1" : host.trim();
         this.port = port;
         this.instanceId = instanceId;
         this.stats = stats;
+        this.reloadHandler = reloadHandler;
     }
 
     public void start() throws IOException {
@@ -69,18 +77,37 @@ public final class StatusHttpServer {
 
     private void handle(HttpExchange exchange) throws IOException {
         try {
-            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+            String path = exchange.getRequestURI().getPath();
+            String method = exchange.getRequestMethod();
+            if ("POST".equalsIgnoreCase(method) && "/reload".equals(path)) {
+                if (reloadHandler == null) {
+                    respond(exchange, 404, mapOf("error", "not found"));
+                    return;
+                }
+                Map<String, Object> result = reloadHandler.get();
+                Object ok = result == null ? null : result.get("ok");
+                int status = Boolean.TRUE.equals(ok) ? 200 : 400;
+                if (result == null) {
+                    result = mapOf("ok", false);
+                    result.put("error", "reload handler returned null");
+                }
+                respond(exchange, status, result);
+                return;
+            }
+            if (!"GET".equalsIgnoreCase(method)) {
                 respond(exchange, 405, mapOf("error", "方法不支持"));
                 return;
             }
-            String path = exchange.getRequestURI().getPath();
             if ("/".equals(path)) {
                 Map<String, Object> info = new LinkedHashMap<>();
                 info.put("name", "z-beat");
-                info.put("version", "1.0.0");
+                info.put("version", "2.0.0");
                 info.put("instanceId", instanceId);
                 info.put("statsEndpoint", "/stats");
                 info.put("healthEndpoint", "/health");
+                if (reloadHandler != null) {
+                    info.put("reloadEndpoint", "POST /reload");
+                }
                 respond(exchange, 200, info);
             } else if ("/stats".equals(path)) {
                 respond(exchange, 200, stats.snapshot());

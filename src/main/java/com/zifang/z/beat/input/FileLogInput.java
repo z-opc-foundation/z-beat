@@ -40,7 +40,7 @@ import java.util.regex.Pattern;
  * 文件被轮转/替换（fileKey 变化）先冲掉旧文件尾巴再从新文件 0 读。
  * 多行合并按 start 行切分，超时/超行数/停机时冲刷。</p>
  */
-public final class FileLogInput implements Runnable {
+public final class FileLogInput implements Runnable, LogSource {
 
     public interface Sink {
         void accept(QueuedEvent event) throws InterruptedException;
@@ -65,6 +65,12 @@ public final class FileLogInput implements Runnable {
         this.sink = sink;
     }
 
+    @Override
+    public String id() {
+        return config.id;
+    }
+
+    @Override
     public void start() {
         if (!running.compareAndSet(false, true)) {
             return;
@@ -76,6 +82,7 @@ public final class FileLogInput implements Runnable {
     }
 
     /** 停止采集线程，并把各文件残留的多行/半行冲出去（此时管线仍需在运行）。 */
+    @Override
     public void stop() {
         running.set(false);
         Thread t = thread;
