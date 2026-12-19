@@ -12,6 +12,9 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 
@@ -27,11 +30,18 @@ public final class CollectorClient implements OutputClient {
     private final int port;
     private final byte[] authSecret;
     private final int connectTimeoutMs;
+    private final SSLContext sslContext;
 
     private Socket socket;
     private OutputStream out;
 
     public CollectorClient(String host, int port, String authToken, int connectTimeoutMs) {
+        this(host, port, authToken, connectTimeoutMs, null);
+    }
+
+    /** @param sslContext 非 null 时走 TLS（可选 mTLS 客户端证书），并校验服务端主机名。 */
+    public CollectorClient(String host, int port, String authToken, int connectTimeoutMs,
+                           SSLContext sslContext) {
         if (host == null || host.trim().isEmpty()) {
             throw new IllegalArgumentException("收端 host 必填");
         }
@@ -41,6 +51,7 @@ public final class CollectorClient implements OutputClient {
         this.host = host.trim();
         this.port = port;
         this.connectTimeoutMs = connectTimeoutMs > 0 ? connectTimeoutMs : 3000;
+        this.sslContext = sslContext;
         this.authSecret = (authToken == null || authToken.isEmpty())
                 ? null : authToken.getBytes(StandardCharsets.UTF_8);
     }
@@ -51,7 +62,7 @@ public final class CollectorClient implements OutputClient {
 
     @Override
     public String name() {
-        return "observer:" + host + ":" + port;
+        return "observer:" + host + ":" + port + (sslContext != null ? "/tls" : "");
     }
 
     @Override
@@ -93,11 +104,15 @@ public final class CollectorClient implements OutputClient {
             return;
         }
         closeQuietly();
-        Socket s = new Socket();
+        Socket s = newSocket();
         try {
             s.connect(new InetSocketAddress(host, port), connectTimeoutMs);
             s.setTcpNoDelay(true);
             s.setKeepAlive(true);
+            if (s instanceof SSLSocket) {
+                // 主动完成握手：证书/主机名/客户端证书校验失败要在建连阶段就暴露
+                ((SSLSocket) s).startHandshake();
+            }
             OutputStream os = new BufferedOutputStream(s.getOutputStream());
             if (authSecret != null) {
                 // 收端要求连接上的第一帧必须是 AUTH；握手失败（密钥不对）收端会断连，
@@ -116,6 +131,17 @@ public final class CollectorClient implements OutputClient {
             }
             throw e;
         }
+    }
+
+    private Socket newSocket() throws IOException {
+        if (sslContext == null) {
+            return new Socket();
+        }
+        SSLSocket ssl = (SSLSocket) sslContext.getSocketFactory().createSocket();
+        SSLParameters params = ssl.getSSLParameters();
+        params.setEndpointIdentificationAlgorithm("HTTPS");
+        ssl.setSSLParameters(params);
+        return ssl;
     }
 
     private void closeQuietly() {

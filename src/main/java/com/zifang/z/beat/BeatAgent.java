@@ -8,6 +8,7 @@ import com.zifang.z.beat.input.SyslogInput;
 import com.zifang.z.beat.output.CollectorClient;
 import com.zifang.z.beat.output.HttpOutput;
 import com.zifang.z.beat.output.OutputClient;
+import com.zifang.z.beat.output.TlsSupport;
 import com.zifang.z.beat.pipeline.EventPipeline;
 import com.zifang.z.beat.pipeline.Spool;
 import com.zifang.z.beat.registry.FileRegistry;
@@ -59,11 +60,13 @@ public final class BeatAgent {
         this.registry = new FileRegistry(Path.of(config.registry.path));
         for (BeatConfig.Output out : config.outputs) {
             String token = out.resolveAuthToken();
+            javax.net.ssl.SSLContext sslContext = TlsSupport.create(out.tls);
             if ("http".equals(out.type)) {
                 outputs.add(new HttpOutput(out.url, token, out.authHeader, out.headers,
-                        out.connectTimeoutMs));
+                        out.connectTimeoutMs, sslContext));
             } else {
-                outputs.add(new CollectorClient(out.host, out.port, token, out.connectTimeoutMs));
+                outputs.add(new CollectorClient(out.host, out.port, token, out.connectTimeoutMs,
+                        sslContext));
             }
         }
         Spool spool = config.spool.enabled

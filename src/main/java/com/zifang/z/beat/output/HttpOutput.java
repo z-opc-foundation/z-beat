@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.Map;
+import javax.net.ssl.SSLContext;
 
 /** HTTP 输出：把 LogBatch JSON POST 到配置的接收地址（Bearer/静态头可配，密钥只从环境变量/文件读）。 */
 public final class HttpOutput implements OutputClient {
@@ -26,13 +27,22 @@ public final class HttpOutput implements OutputClient {
 
     public HttpOutput(String url, String token, String authHeader, Map<String, String> headers,
                       int timeoutMs) {
+        this(url, token, authHeader, headers, timeoutMs, null);
+    }
+
+    public HttpOutput(String url, String token, String authHeader, Map<String, String> headers,
+                      int timeoutMs, SSLContext sslContext) {
         this.name = "http:" + url;
         this.uri = URI.create(url);
         this.token = token;
         this.authHeader = authHeader == null || authHeader.isBlank() ? "Authorization" : authHeader;
         this.headers = headers == null ? Collections.emptyMap() : headers;
         this.timeout = Duration.ofMillis(Math.max(1000, timeoutMs));
-        this.client = HttpClient.newBuilder().connectTimeout(timeout).build();
+        HttpClient.Builder builder = HttpClient.newBuilder().connectTimeout(timeout);
+        if (sslContext != null) {
+            builder.sslContext(sslContext);
+        }
+        this.client = builder.build();
     }
 
     @Override

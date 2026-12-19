@@ -16,6 +16,8 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -31,6 +33,8 @@ final class FakeCollector implements Closeable {
 
     private final int requestedPort;
     private final byte[] secret;
+    private final SSLContext serverSsl;
+    private final boolean needClientAuth;
     private ServerSocket server;
     private volatile boolean running;
     private Thread acceptThread;
@@ -44,13 +48,26 @@ final class FakeCollector implements Closeable {
     final AtomicInteger heartbeats = new AtomicInteger();
 
     FakeCollector(int port, String authSecret) {
+        this(port, authSecret, null, false);
+    }
+
+    FakeCollector(int port, String authSecret, SSLContext serverSsl, boolean needClientAuth) {
         this.requestedPort = port;
         this.secret = authSecret == null || authSecret.isEmpty()
                 ? null : authSecret.getBytes(StandardCharsets.UTF_8);
+        this.serverSsl = serverSsl;
+        this.needClientAuth = needClientAuth;
     }
 
     FakeCollector start() throws IOException {
-        server = new ServerSocket();
+        if (serverSsl != null) {
+            SSLServerSocket sslServer = (SSLServerSocket) serverSsl.getServerSocketFactory()
+                    .createServerSocket();
+            sslServer.setNeedClientAuth(needClientAuth);
+            server = sslServer;
+        } else {
+            server = new ServerSocket();
+        }
         server.setReuseAddress(true);
         server.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), requestedPort));
         running = true;

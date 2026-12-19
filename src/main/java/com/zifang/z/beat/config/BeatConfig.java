@@ -158,12 +158,13 @@ public final class BeatConfig {
         public final long retryBackoffMs;
         public final long maxRetryBackoffMs;
         public final long heartbeatIntervalMs;
+        public final Tls tls;
 
         private Output(String type, String host, int port, String url, String authTokenEnv,
                        String authTokenFile, String authHeader, Map<String, String> headers,
                        int connectTimeoutMs, int batchSize, long flushIntervalMs,
                        int maxBatchBytes, long retryBackoffMs, long maxRetryBackoffMs,
-                       long heartbeatIntervalMs) {
+                       long heartbeatIntervalMs, Tls tls) {
             this.type = type;
             this.host = host;
             this.port = port;
@@ -179,6 +180,7 @@ public final class BeatConfig {
             this.retryBackoffMs = retryBackoffMs;
             this.maxRetryBackoffMs = maxRetryBackoffMs;
             this.heartbeatIntervalMs = heartbeatIntervalMs;
+            this.tls = tls;
         }
 
         static Output fromMap(Map<String, Object> m, int index) {
@@ -227,9 +229,11 @@ public final class BeatConfig {
                 maxBackoff = backoff;
             }
             long heartbeat = positiveLong(m, "heartbeatIntervalMs", 10000L);
+            boolean defaultTls = "http".equals(type) && url.startsWith("https://");
+            Tls tls = Tls.fromMap(m.get("tls"), defaultTls);
             return new Output(type, host, port, url, env == null ? "" : env.trim(),
                     file == null ? "" : file.trim(), authHeader, headers, connectTimeoutMs,
-                    batchSize, flushIntervalMs, maxBatchBytes, backoff, maxBackoff, heartbeat);
+                    batchSize, flushIntervalMs, maxBatchBytes, backoff, maxBackoff, heartbeat, tls);
         }
 
         /**
@@ -262,7 +266,78 @@ public final class BeatConfig {
             return type + "|" + host + "|" + port + "|" + url + "|" + authTokenEnv + "|"
                     + authTokenFile + "|" + authHeader + "|" + headers + "|" + connectTimeoutMs
                     + "|" + batchSize + "|" + flushIntervalMs + "|" + maxBatchBytes + "|"
-                    + retryBackoffMs + "|" + maxRetryBackoffMs + "|" + heartbeatIntervalMs;
+                    + retryBackoffMs + "|" + maxRetryBackoffMs + "|" + heartbeatIntervalMs
+                    + "|" + tls.fingerprint();
+        }
+    }
+
+    /**
+     * 输出侧 TLS / mTLS 配置（{@code outputs[].tls}）。
+     *
+     * <p>口令只从环境变量 / JVM 系统属性读取（字段里只有变量名，不放口令本身）。
+     * {@code truststore} 为空用 JVM 默认信任库；{@code keystore} 配了即启用客户端证书（mTLS）。</p>
+     */
+    public static final class Tls {
+        public final boolean enabled;
+        public final String truststore;
+        public final String truststoreType;
+        public final String truststorePasswordEnv;
+        public final String keystore;
+        public final String keystoreType;
+        public final String keystorePasswordEnv;
+
+        private Tls(boolean enabled, String truststore, String truststoreType,
+                    String truststorePasswordEnv, String keystore, String keystoreType,
+                    String keystorePasswordEnv) {
+            this.enabled = enabled;
+            this.truststore = truststore;
+            this.truststoreType = truststoreType;
+            this.truststorePasswordEnv = truststorePasswordEnv;
+            this.keystore = keystore;
+            this.keystoreType = keystoreType;
+            this.keystorePasswordEnv = keystorePasswordEnv;
+        }
+
+        static Tls fromMap(Object raw, boolean defaultEnabled) {
+            if (!(raw instanceof Map)) {
+                return new Tls(defaultEnabled, "", "PKCS12", "Z_BEAT_TLS_TRUSTSTORE_PASSWORD",
+                        "", "PKCS12", "Z_BEAT_TLS_KEYSTORE_PASSWORD");
+            }
+            @SuppressWarnings("unchecked")
+            Map<String, Object> m = (Map<String, Object>) raw;
+            boolean enabled = boolVal(m, "enabled", defaultEnabled);
+            String truststore = str(m, "truststore", "").trim();
+            String truststoreType = str(m, "truststoreType", "PKCS12").trim();
+            String trustPasswordEnv = str(m, "truststorePasswordEnv",
+                    "Z_BEAT_TLS_TRUSTSTORE_PASSWORD").trim();
+            String keystore = str(m, "keystore", "").trim();
+            String keystoreType = str(m, "keystoreType", "PKCS12").trim();
+            String keyPasswordEnv = str(m, "keystorePasswordEnv",
+                    "Z_BEAT_TLS_KEYSTORE_PASSWORD").trim();
+            return new Tls(enabled, truststore,
+                    truststoreType.isEmpty() ? "PKCS12" : truststoreType,
+                    trustPasswordEnv.isEmpty() ? "Z_BEAT_TLS_TRUSTSTORE_PASSWORD" : trustPasswordEnv,
+                    keystore, keystoreType.isEmpty() ? "PKCS12" : keystoreType,
+                    keyPasswordEnv.isEmpty() ? "Z_BEAT_TLS_KEYSTORE_PASSWORD" : keyPasswordEnv);
+        }
+
+        public String resolvePassword(String envName) {
+            if (envName == null || envName.isEmpty()) {
+                return null;
+            }
+            String v = System.getenv(envName);
+            if (v == null || v.trim().isEmpty()) {
+                v = System.getProperty(envName);
+            }
+            if (v == null || v.trim().isEmpty()) {
+                return null;
+            }
+            return v.trim();
+        }
+
+        String fingerprint() {
+            return enabled + "|" + truststore + "|" + truststoreType + "|" + truststorePasswordEnv
+                    + "|" + keystore + "|" + keystoreType + "|" + keystorePasswordEnv;
         }
     }
 

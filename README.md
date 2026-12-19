@@ -79,6 +79,11 @@
 | `outputs[].maxBatchBytes` | `1048576` | 单批估算字节预算（硬上限受帧体 4MB 约束） |
 | `outputs[].retryBackoffMs` / `maxRetryBackoffMs` | `500` / `30000` | 失败重试退避 |
 | `outputs[].heartbeatIntervalMs` | `10000` | 心跳间隔 |
+| `outputs[].tls.enabled` | observer `false`；https URL `true` | 启用 TLS 配置（自制信任库/客户端证书） |
+| `outputs[].tls.truststore` / `truststoreType` | 空 / `PKCS12` | 信任库路径与类型；空 = JVM 默认信任库 |
+| `outputs[].tls.truststorePasswordEnv` | `Z_BEAT_TLS_TRUSTSTORE_PASSWORD` | 信任库口令所在环境变量（兼容同名 JVM 系统属性） |
+| `outputs[].tls.keystore` / `keystoreType` | 空 / `PKCS12` | 客户端证书库（配了即 mTLS） |
+| `outputs[].tls.keystorePasswordEnv` | `Z_BEAT_TLS_KEYSTORE_PASSWORD` | 客户端证书库口令所在环境变量 |
 | `registry.path` | `data/registry.json` | 文件位点登记簿（原子替换落盘） |
 | `spool.enabled` | `true` | 输出失败时落盘缓冲 |
 | `spool.path` | 与 registry 同目录的 `spool` | spool 批次目录 |
@@ -120,7 +125,27 @@ curl -X POST http://127.0.0.1:5066/reload
 ```
 
 `deploy/z-beat.service` 是 systemd 单元样例（从 `/etc/z-beat/z-beat.env` 注入
-`Z_BEAT_COLLECTOR_TOKEN`）。
+`Z_BEAT_COLLECTOR_TOKEN`；启用输出 TLS/mTLS 时同样从该文件注入证书库口令环境变量）。
+
+### 输出 TLS / mTLS
+
+```json
+{
+  "type": "observer",
+  "host": "observer.example.com",
+  "port": 14300,
+  "tls": {
+    "enabled": true,
+    "truststore": "/etc/z-beat/tls/ca.p12",
+    "keystore": "/etc/z-beat/tls/client.p12"
+  }
+}
+```
+
+- observer 输出走 `SSLSocket`，建连阶段主动握手并校验服务端主机名（HTTPS 规则）；
+- HTTP 输出（`https://`）通过 JDK `HttpClient` 使用自定义 `SSLContext`；
+- 口令只从 `truststorePasswordEnv` / `keystorePasswordEnv` 指向的环境变量或同名
+  JVM 系统属性读取，配置文件里只写变量名。
 
 ## 语义边界
 
@@ -130,10 +155,11 @@ curl -X POST http://127.0.0.1:5066/reload
 - 半行（未以换行结尾）不立即发出：等补齐换行、文件静默超时/停机冲刷或轮转/截断时处理。
 - 运行期不会静默丢事件；只有确定性超帧上限的单条事件会被丢弃并计入 `droppedEvents`。
 - 热重载只改输入集；输出/身份/存储等运行期配置变更需重启进程。
-- 当前未内置 TLS/mTLS 传输与 journald 之外的系统日志原生库；可通过内网/网关或后续扩展接入。
+- 输出侧支持 TLS/mTLS（observer 帧协议与 HTTP 输出）；输入侧（syslog TCP）暂未内置 TLS；
+  journald 之外的系统日志原生库未内置。
 
 ## 自研边界（下一步可做）
 
-- TLS/mTLS（observer 帧协议与 HTTP 输出）、认证授权与多租户配额；
+- 输入侧 TLS（syslog over TLS）与认证授权/多租户配额；
 - 更多输入类型（Windows Event Log、K8s 容器日志元数据、syslog 更多方言）；
 - 更多输出（Kafka、z-mq、z-search 批量写入）与指标/链路采集。
