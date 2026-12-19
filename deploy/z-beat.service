@@ -1,0 +1,24 @@
+[Unit]
+Description=z-beat log shipper
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=zbeat
+Group=zbeat
+WorkingDirectory=/var/lib/z-beat
+EnvironmentFile=/etc/z-beat/z-beat.env
+EnvironmentFile=-/etc/z-beat/z-beat.override
+ExecStart=/usr/bin/java -Xms64m -Xmx256m -jar /opt/z-beat/z-beat.jar -c /etc/z-beat/z-beat.json
+Restart=always
+RestartSec=5
+LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/z-beat
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,51 @@
+{
+  "instanceId": "web-01",
+  "output": {
+    "host": "127.0.0.1",
+    "port": 14300,
+    "authTokenEnv": "Z_BEAT_COLLECTOR_TOKEN",
+    "connectTimeoutMs": 3000,
+    "batchSize": 512,
+    "flushIntervalMs": 1000,
+    "maxBatchBytes": 1048576,
+    "retryBackoffMs": 500,
+    "maxRetryBackoffMs": 30000,
+    "heartbeatIntervalMs": 10000
+  },
+  "registry": {
+    "path": "data/registry.json"
+  },
+  "http": {
+    "enabled": true,
+    "host": "127.0.0.1",
+    "port": 5066
+  },
+  "inputs": [
+    {
+      "type": "log",
+      "id": "app-logs",
+      "paths": [
+        "/var/log/app/*.log"
+      ],
+      "fields": {
+        "service": "app",
+        "env": "prod"
+      },
+      "multiline": {
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}",
+        "negate": false,
+        "maxLines": 500,
+        "timeoutMs": 2000
+      },
+      "json": {
+        "enabled": false,
+        "messageKey": "message",
+        "levelKey": "level",
+        "timestampKey": "timestamp"
+      },
+      "scanIntervalMs": 1000,
+      "closeInactiveMs": 300000,
+      "maxLineBytes": 1048576
+    }
+  ]
+}

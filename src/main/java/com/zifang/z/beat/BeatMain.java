@@ -1,0 +1,94 @@
+package com.zifang.z.beat;
+
+import com.zifang.z.beat.config.BeatConfig;
+
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.concurrent.CountDownLatch;
+
+/** z-beat 入口：-c 指定配置，-t 只校验配置，-v 输出版本。 */
+public final class BeatMain {
+
+    public static final String VERSION = "1.0.0";
+
+    public static void main(String[] args) {
+        String configPath = System.getenv("Z_BEAT_CONFIG");
+        if (configPath == null || configPath.trim().isEmpty()) {
+            configPath = "z-beat.json";
+        }
+        boolean configTest = false;
+        for (int i = 0; i < args.length; i++) {
+            String a = args[i];
+            if ("-c".equals(a) || "--config".equals(a)) {
+                if (i + 1 >= args.length) {
+                    System.err.println("缺少参数值: " + a);
+                    System.exit(2);
+                }
+                configPath = args[++i];
+            } else if ("-t".equals(a) || "--configtest".equals(a)) {
+                configTest = true;
+            } else if ("-v".equals(a) || "--version".equals(a)) {
+                System.out.println("z-beat " + VERSION);
+                return;
+            } else if ("-h".equals(a) || "--help".equals(a)) {
+                printHelp();
+                return;
+            } else {
+                System.err.println("未知参数: " + a);
+                printHelp();
+                System.exit(2);
+            }
+        }
+
+        BeatConfig config;
+        try {
+            config = BeatConfig.load(Paths.get(configPath));
+            String token = config.output.resolveAuthToken();
+            if (configTest) {
+                System.out.println("Config OK: instanceId=" + config.instanceId
+                        + " inputs=" + config.inputs.size()
+                        + " output=" + config.output.host + ":" + config.output.port
+                        + " auth=" + (token != null ? "configured" : "none")
+                        + " registry=" + config.registry.path);
+                return;
+            }
+            run(config);
+        } catch (IllegalArgumentException e) {
+            System.err.println("配置错误: " + e.getMessage());
+            System.exit(1);
+        } catch (Exception e) {
+            System.err.println("启动失败: " + e.getMessage());
+            System.exit(1);
+        }
+    }
+
+    private static void run(BeatConfig config) throws Exception {
+        BeatAgent agent = new BeatAgent(config);
+        CountDownLatch stopped = new CountDownLatch(1);
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            try {
+                agent.stop();
+            } finally {
+                stopped.countDown();
+            }
+        }, "z-beat-shutdown"));
+        agent.start();
+        System.out.println("z-beat " + VERSION + " started: instanceId=" + config.instanceId
+                + " inputs=" + config.inputs.size()
+                + " output=" + config.output.host + ":" + config.output.port
+                + " auth=" + (agent.config().output.resolveAuthToken() != null ? "configured" : "none")
+                + " httpPort=" + agent.statusPort());
+        stopped.await();
+    }
+
+    private static void printHelp() {
+        System.out.println("用法: z-beat [-c z-beat.json] [-t] [-v]");
+        System.out.println("  -c, --config <path>   配置文件路径（默认 $Z_BEAT_CONFIG 或 z-beat.json）");
+        System.out.println("  -t, --configtest      只校验配置并退出");
+        System.out.println("  -v, --version         输出版本");
+        System.out.println("  -h, --help            输出帮助");
+    }
+
+    private BeatMain() {
+    }
+}
