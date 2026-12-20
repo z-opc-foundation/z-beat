@@ -137,20 +137,20 @@ public final class Spool {
             }
             LogEvent event = LogEvent.builder()
                     .timestampMillis(asLong(em.get("timestampMillis"), System.currentTimeMillis()))
-                    .level(asString(em.get("level"), "INFO"))
-                    .logger(asString(em.get("logger"), null))
-                    .thread(asString(em.get("thread"), null))
-                    .message(asString(em.get("message"), ""))
-                    .traceId(asString(em.get("traceId"), null))
-                    .spanId(asString(em.get("spanId"), null))
+                    .level(StringUtil.toString(em.get("level"), "INFO"))
+                    .logger(StringUtil.toString(em.get("logger"), null))
+                    .thread(StringUtil.toString(em.get("thread"), null))
+                    .message(StringUtil.toString(em.get("message"), ""))
+                    .traceId(StringUtil.toString(em.get("traceId"), null))
+                    .spanId(StringUtil.toString(em.get("spanId"), null))
                     .fields(fields)
                     .build();
             Checkpoint checkpoint = null;
             Object cpObj = m.get("checkpoint");
             if (cpObj instanceof Map) {
                 Map<?, ?> cm = (Map<?, ?>) cpObj;
-                checkpoint = new Checkpoint(asString(cm.get("path"), null),
-                        asString(cm.get("fileKey"), null),
+                checkpoint = new Checkpoint(StringUtil.toString(cm.get("path"), null),
+                        StringUtil.toString(cm.get("fileKey"), null),
                         asLong(cm.get("offset"), 0L));
             }
             out.add(new QueuedEvent(event, checkpoint));
@@ -194,10 +194,6 @@ public final class Spool {
         root.put("version", 1);
         root.put("events", events);
         return root;
-    }
-
-    private static String asString(Object v, String fallback) {
-        return StringUtil.toString(v, fallback);
     }
 
     private static long asLong(Object v, long fallback) {

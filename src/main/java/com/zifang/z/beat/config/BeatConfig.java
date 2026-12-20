@@ -1,5 +1,6 @@
 package com.zifang.z.beat.config;
 
+import com.zifang.util.core.lang.StringUtil;
 import com.zifang.util.json.JsonUtil;
 
 import java.io.IOException;
@@ -231,8 +232,8 @@ public final class BeatConfig {
             long heartbeat = positiveLong(m, "heartbeatIntervalMs", 10000L);
             boolean defaultTls = "http".equals(type) && url.startsWith("https://");
             Tls tls = Tls.fromMap(m.get("tls"), defaultTls);
-            return new Output(type, host, port, url, env == null ? "" : env.trim(),
-                    file == null ? "" : file.trim(), authHeader, headers, connectTimeoutMs,
+            return new Output(type, host, port, url, StringUtil.trimToEmpty(env),
+                    StringUtil.trimToEmpty(file), authHeader, headers, connectTimeoutMs,
                     batchSize, flushIntervalMs, maxBatchBytes, backoff, maxBackoff, heartbeat, tls);
         }
 
