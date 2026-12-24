@@ -163,3 +163,10 @@ curl -X POST http://127.0.0.1:5066/reload
 - 输入侧 TLS（syslog over TLS）与认证授权/多租户配额；
 - 更多输入类型（Windows Event Log、K8s 容器日志元数据、syslog 更多方言）；
 - 更多输出（Kafka、z-mq、z-search 批量写入）与指标/链路采集。
+
+## 文档目录
+
+本项目文档统一收口在 `_doc/` 下（lead 002 规范八类固定编号表，桶按需存在）:
+
+- [`_doc/001_arch/`](_doc/001_arch/) — 架构、接口、DB schema、协议、路线图
+  - [`00-overview.md`](_doc/001_arch/00-overview.md) — 总体设计（架构切分、依赖方向与已知边界）
