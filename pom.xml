@@ -42,21 +42,21 @@
 
     <dependencyManagement>
         <dependencies>
-            <!-- 与 z-observer 同口径：把被 fleet DM 压低的 z-util 抬到 1.2.15 -->
+            <!-- 与 z-observer 同口径：把被 fleet DM 压低的 z-util 抬到 1.2.23 -->
             <dependency>
                 <groupId>io.github.yuku123</groupId>
                 <artifactId>z-util-core</artifactId>
-                <version>1.2.15</version>
+                <version>1.2.23</version>
             </dependency>
             <dependency>
                 <groupId>io.github.yuku123</groupId>
                 <artifactId>z-util-parser-json</artifactId>
-                <version>1.2.15</version>
+                <version>1.2.23</version>
             </dependency>
             <dependency>
                 <groupId>io.github.yuku123</groupId>
                 <artifactId>z-util-dsl-kernel</artifactId>
-                <version>1.2.15</version>
+                <version>1.2.23</version>
             </dependency>
         </dependencies>
     </dependencyManagement>
