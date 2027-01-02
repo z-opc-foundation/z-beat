@@ -1,0 +1,45 @@
+package com.zifang.z.beat.input;
+
+import com.zifang.z.beat.BeatStats;
+import com.zifang.z.beat.pipeline.QueuedEvent;
+import com.zifang.z.beat.processor.ProcessorChain;
+import com.zifang.z.observer.core.model.LogEvent;
+
+/**
+ * 输入与管线之间的处理器链包装：命中丢弃时转成「占位事件」继续走管线，
+ * 保证文件位点按序推进（被丢事件之后的 checkpoint 不会越过前一条尚未投递的事件）。
+ */
+public final class ProcessingSink implements FileLogInput.Sink {
+
+    private final ProcessorChain chain;
+    private final BeatStats stats;
+    private final FileLogInput.Sink downstream;
+
+    public ProcessingSink(ProcessorChain chain, BeatStats stats, FileLogInput.Sink downstream) {
+        this.chain = chain == null ? ProcessorChain.EMPTY : chain;
+        this.stats = stats;
+        this.downstream = downstream;
+    }
+
+    @Override
+    public void accept(QueuedEvent queued) throws InterruptedException {
+        if (queued.dropped) {
+            downstream.accept(queued);
+            return;
+        }
+        LogEvent out = chain.isEmpty() ? queued.event : chain.apply(queued.event, stats);
+        if (out == null) {
+            stats.addProcessorDropped();
+            if (queued.checkpoint == null) {
+                return;
+            }
+            downstream.accept(new QueuedEvent(queued.event, queued.checkpoint, true));
+            return;
+        }
+        if (out == queued.event) {
+            downstream.accept(queued);
+        } else {
+            downstream.accept(new QueuedEvent(out, queued.checkpoint));
+        }
+    }
+}

@@ -5,6 +5,7 @@ import com.zifang.util.core.lang.StringUtil;
 import com.zifang.util.json.JsonUtil;
 import com.zifang.z.beat.registry.Checkpoint;
 import com.zifang.z.observer.core.model.LogEvent;
+import com.zifang.z.observer.core.model.ThrowableInfo;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -69,8 +70,13 @@ public final class Spool {
     }
 
     public synchronized long pendingBytes() {
+        return pendingBytes(pendingFiles());
+    }
+
+    /** 给定盘存文件列表的字节数（避免调用方再扫一遍目录）。 */
+    public long pendingBytes(List<Path> files) {
         long total = 0L;
-        for (Path p : pendingFiles()) {
+        for (Path p : files) {
             try {
                 total += Files.size(p);
             } catch (IOException ignored) {
@@ -135,6 +141,15 @@ public final class Spool {
                     }
                 }
             }
+            ThrowableInfo throwable = null;
+            String throwableJson = StringUtil.toString(em.get("throwableJson"), null);
+            if (throwableJson != null && !throwableJson.isEmpty()) {
+                try {
+                    throwable = JsonUtil.fromJson(throwableJson, ThrowableInfo.class);
+                } catch (RuntimeException ignored) {
+                    // 异常信息丢失不影响主体事件
+                }
+            }
             LogEvent event = LogEvent.builder()
                     .timestampMillis(asLong(em.get("timestampMillis"), System.currentTimeMillis()))
                     .level(StringUtil.toString(em.get("level"), "INFO"))
@@ -143,6 +158,7 @@ public final class Spool {
                     .message(StringUtil.toString(em.get("message"), ""))
                     .traceId(StringUtil.toString(em.get("traceId"), null))
                     .spanId(StringUtil.toString(em.get("spanId"), null))
+                    .throwable(throwable)
                     .fields(fields)
                     .build();
             Checkpoint checkpoint = null;
@@ -153,7 +169,8 @@ public final class Spool {
                         StringUtil.toString(cm.get("fileKey"), null),
                         asLong(cm.get("offset"), 0L));
             }
-            out.add(new QueuedEvent(event, checkpoint));
+            boolean dropped = Boolean.TRUE.equals(m.get("dropped"));
+            out.add(new QueuedEvent(event, checkpoint, dropped));
         }
         return out;
     }
@@ -171,7 +188,9 @@ public final class Spool {
         for (QueuedEvent q : batch) {
             Map<String, Object> item = new LinkedHashMap<>();
             Map<String, Object> ev = new LinkedHashMap<>();
-            LogEvent e = q.event;
+            LogEvent e = q.event != null ? q.event : LogEvent.builder()
+                    .timestampMillis(0L).level("INFO").logger(null).thread(null).message("")
+                    .traceId(null).spanId(null).fields(Collections.emptyMap()).build();
             ev.put("timestampMillis", e.timestampMillis());
             ev.put("level", e.level());
             ev.put("logger", e.logger());
@@ -179,8 +198,14 @@ public final class Spool {
             ev.put("message", e.message());
             if (e.traceId() != null) ev.put("traceId", e.traceId());
             if (e.spanId() != null) ev.put("spanId", e.spanId());
+            if (e.throwable() != null) {
+                ev.put("throwableJson", JsonUtil.toJson(e.throwable()));
+            }
             ev.put("fields", new LinkedHashMap<>(e.fields()));
             item.put("event", ev);
+            if (q.dropped) {
+                item.put("dropped", true);
+            }
             if (q.checkpoint != null) {
                 Map<String, Object> cp = new LinkedHashMap<>();
                 cp.put("path", q.checkpoint.path);
@@ -191,7 +216,7 @@ public final class Spool {
             events.add(item);
         }
         Map<String, Object> root = new LinkedHashMap<>();
-        root.put("version", 1);
+        root.put("version", 2);
         root.put("events", events);
         return root;
     }

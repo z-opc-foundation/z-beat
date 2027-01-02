@@ -3,6 +3,7 @@
   "outputs": [
     {
       "type": "observer",
+      "id": "observer-0",
       "host": "127.0.0.1",
       "port": 14300,
       "authTokenEnv": "Z_BEAT_COLLECTOR_TOKEN",
@@ -12,8 +13,31 @@
       "retryBackoffMs": 500,
       "maxRetryBackoffMs": 30000,
       "heartbeatIntervalMs": 10000
+    },
+    {
+      "type": "search",
+      "id": "search-1",
+      "url": "http://127.0.0.1:9200",
+      "index": "z-beat-logs",
+      "authTokenEnv": "Z_SEARCH_API_KEY",
+      "authHeader": "Authorization",
+      "authScheme": "ApiKey",
+      "compression": "gzip",
+      "batchSize": 256,
+      "flushIntervalMs": 2000
+    },
+    {
+      "type": "file",
+      "id": "file-2",
+      "path": "data/archive/events.ndjson",
+      "batchSize": 256,
+      "flushIntervalMs": 1000
     }
   ],
+  "queue": {
+    "capacity": 8192,
+    "stopFlushTimeoutMs": 5000
+  },
   "registry": {
     "path": "data/registry.json"
   },
@@ -40,6 +64,9 @@
       "paths": [
         "/var/log/app/*.log"
       ],
+      "format": "text",
+      "ignoreOlderMs": 86400000,
+      "cleanInactiveMs": 3600000,
       "fields": {
         "service": "app",
         "env": "prod"
@@ -56,19 +83,108 @@
         "levelKey": "level",
         "timestampKey": "timestamp"
       },
+      "processors": [
+        {
+          "type": "replace",
+          "fields": ["message"],
+          "pattern": "password=\\S+",
+          "replacement": "password=***"
+        },
+        {
+          "type": "timestamp",
+          "pattern": "^(?<ts>\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2})",
+          "format": "yyyy-MM-dd HH:mm:ss",
+          "timezone": "Asia/Shanghai"
+        },
+        {
+          "type": "level",
+          "field": "message",
+          "pattern": "\\b(?<level>ERROR|WARN|INFO|DEBUG|TRACE)\\b"
+        },
+        {
+          "type": "drop_event",
+          "when": {
+            "any": [
+              { "field": "level", "equals": "DEBUG" },
+              { "field": "message", "contains": "GET /healthcheck" }
+            ]
+          }
+        },
+        {
+          "type": "regex_extract",
+          "field": "message",
+          "pattern": "user=(?<user>\\w+)"
+        },
+        {
+          "type": "add_host_metadata"
+        }
+      ],
       "scanIntervalMs": 1000,
       "closeInactiveMs": 300000,
       "maxLineBytes": 1048576
     },
     {
+      "type": "log",
+      "id": "containers",
+      "paths": [
+        "/var/log/containers/*.log"
+      ],
+      "format": "cri",
+      "fields": {
+        "service": "containers"
+      }
+    },
+    {
       "type": "syslog",
-      "id": "syslog-udp",
-      "protocol": "udp",
+      "id": "syslog-tcp",
+      "protocol": "tcp",
+      "framing": "auto",
       "host": "0.0.0.0",
       "port": 5514,
       "fields": {
         "service": "syslog"
       }
+    },
+    {
+      "type": "syslog",
+      "id": "syslog-tls",
+      "protocol": "tls",
+      "framing": "newline",
+      "host": "0.0.0.0",
+      "port": 6514,
+      "tls": {
+        "enabled": true,
+        "keystore": "/etc/z-beat/tls/server.p12",
+        "keystoreType": "PKCS12",
+        "keystorePasswordEnv": "Z_BEAT_TLS_KEYSTORE_PASSWORD",
+        "truststore": "/etc/z-beat/tls/ca.p12",
+        "truststoreType": "PKCS12",
+        "truststorePasswordEnv": "Z_BEAT_TLS_TRUSTSTORE_PASSWORD",
+        "clientAuth": "optional"
+      }
+    },
+    {
+      "type": "journald",
+      "id": "journal",
+      "since": "1 hour ago"
+    },
+    {
+      "type": "http",
+      "id": "http-ingest",
+      "host": "127.0.0.1",
+      "port": 18080,
+      "path": "/logs",
+      "authTokenEnv": "Z_BEAT_HTTP_INPUT_TOKEN",
+      "maxBodyBytes": 1048576,
+      "processors": [
+        {
+          "type": "json_decode",
+          "field": "message",
+          "messageKey": "message",
+          "levelKey": "level",
+          "timestampKey": "timestamp"
+        }
+      ]
     }
   ]
 }

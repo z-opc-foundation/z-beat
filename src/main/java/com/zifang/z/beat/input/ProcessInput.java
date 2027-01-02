@@ -4,6 +4,7 @@ import com.zifang.util.json.JsonUtil;
 import com.zifang.z.beat.BeatStats;
 import com.zifang.z.beat.config.BeatConfig;
 import com.zifang.z.beat.pipeline.QueuedEvent;
+import com.zifang.z.beat.registry.FileRegistry;
 import com.zifang.z.observer.core.model.LogEvent;
 
 import java.io.BufferedReader;
@@ -25,14 +26,24 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class ProcessInput implements Runnable, LogSource {
 
     private final BeatConfig.LogInput config;
+    private final FileRegistry registry;
     private final BeatStats stats;
     private final FileLogInput.Sink sink;
     private final AtomicBoolean running = new AtomicBoolean(false);
     private volatile Process process;
     private volatile Thread worker;
+    private volatile String pendingCursor;
+    private volatile boolean cursorDirty = false;
+    private volatile long lastCursorSaveAt = 0L;
 
     public ProcessInput(BeatConfig.LogInput config, BeatStats stats, FileLogInput.Sink sink) {
+        this(config, null, stats, sink);
+    }
+
+    public ProcessInput(BeatConfig.LogInput config, FileRegistry registry, BeatStats stats,
+                        FileLogInput.Sink sink) {
         this.config = config;
+        this.registry = registry;
         this.stats = stats;
         this.sink = sink;
     }
@@ -77,6 +88,49 @@ public final class ProcessInput implements Runnable, LogSource {
             }
             worker = null;
         }
+        persistCursor(true);
+    }
+
+    /** 把 journald 游标写入登记簿；常规节流到每秒最多一次，停机时强制落盘。 */
+    private void persistCursor(boolean force) {
+        String cursor = pendingCursor;
+        if (registry == null || cursor == null || cursor.isEmpty() || !cursorDirty) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (!force && now - lastCursorSaveAt < 1000L) {
+            return;
+        }
+        registry.setCursor(config.id, cursor);
+        try {
+            registry.save();
+            stats.addRegistrySave();
+            cursorDirty = false;
+            lastCursorSaveAt = now;
+        } catch (IOException e) {
+            System.err.println("[z-beat] journald 游标落盘失败: " + e.getMessage());
+        }
+    }
+
+    /** 组装 journald 启动命令：未显式配置 command 时用 journalctl 默认参数并带游标续读。 */
+    public List<String> journaldCommand() {
+        if (!config.command.isEmpty()) {
+            return new ArrayList<>(config.command);
+        }
+        List<String> cmd = new ArrayList<>();
+        cmd.add("journalctl");
+        cmd.add("-f");
+        cmd.add("-o");
+        cmd.add("json");
+        cmd.add("--no-pager");
+        String cursor = registry == null ? null : registry.cursor(config.id);
+        if (cursor != null && !cursor.isEmpty()) {
+            cmd.add("--after-cursor=" + cursor);
+        } else if (config.since != null && !config.since.isEmpty()) {
+            cmd.add("--since");
+            cmd.add(config.since);
+        }
+        return cmd;
     }
 
     @Override
@@ -92,7 +146,7 @@ public final class ProcessInput implements Runnable, LogSource {
         long backoff = 500L;
         while (running.get()) {
             try {
-                Process p = startProcess();
+                Process p = startProcess(journaldCommand());
                 process = p;
                 drainError(p.getErrorStream());
                 try (BufferedReader reader = new BufferedReader(
@@ -130,7 +184,7 @@ public final class ProcessInput implements Runnable, LogSource {
     private void runExec() {
         while (running.get()) {
             try {
-                Process p = startProcess();
+                Process p = startProcess(config.command);
                 process = p;
                 drainError(p.getErrorStream());
                 try (BufferedReader reader = new BufferedReader(
@@ -160,8 +214,8 @@ public final class ProcessInput implements Runnable, LogSource {
         }
     }
 
-    private Process startProcess() throws IOException {
-        ProcessBuilder pb = new ProcessBuilder(new ArrayList<>(config.command));
+    private Process startProcess(List<String> command) throws IOException {
+        ProcessBuilder pb = new ProcessBuilder(new ArrayList<>(command));
         pb.redirectErrorStream(false);
         return pb.start();
     }
@@ -215,6 +269,14 @@ public final class ProcessInput implements Runnable, LogSource {
                 if (parsedTs != null) {
                     timestamp = parsedTs;
                 }
+                Object cursorVal = parsed.get("__CURSOR");
+                if (cursorVal != null) {
+                    String cursor = String.valueOf(cursorVal);
+                    if (!cursor.isEmpty() && !cursor.equals(pendingCursor)) {
+                        pendingCursor = cursor;
+                        cursorDirty = true;
+                    }
+                }
                 for (Map.Entry<String, Object> e : parsed.entrySet()) {
                     String k = e.getKey();
                     if (k == null || e.getValue() == null) continue;
@@ -238,6 +300,7 @@ public final class ProcessInput implements Runnable, LogSource {
                 .fields(fields)
                 .build();
         stats.addReadEvent();
+        persistCursor(false);
         try {
             sink.accept(new QueuedEvent(event, null));
         } catch (InterruptedException e) {

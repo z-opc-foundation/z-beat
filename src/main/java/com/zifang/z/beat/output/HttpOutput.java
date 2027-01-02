@@ -14,28 +14,41 @@ import java.util.Collections;
 import java.util.Map;
 import javax.net.ssl.SSLContext;
 
-/** HTTP 输出：把 LogBatch JSON POST 到配置的接收地址（Bearer/静态头可配，密钥只从环境变量/文件读）。 */
+/**
+ * HTTP 输出：把 LogBatch JSON POST 到配置的接收地址。
+ * 认证头（Bearer/ApiKey 可配，密钥只从环境变量/文件读）、静态头、gzip 请求体压缩可配。
+ */
 public final class HttpOutput implements OutputClient {
 
     private final String name;
     private final URI uri;
     private final String token;
     private final String authHeader;
+    private final String authScheme;
+    private final String compression;
     private final Map<String, String> headers;
     private final Duration timeout;
     private final HttpClient client;
 
     public HttpOutput(String url, String token, String authHeader, Map<String, String> headers,
                       int timeoutMs) {
-        this(url, token, authHeader, headers, timeoutMs, null);
+        this(url, token, authHeader, "Bearer", headers, timeoutMs, null, "none");
     }
 
     public HttpOutput(String url, String token, String authHeader, Map<String, String> headers,
                       int timeoutMs, SSLContext sslContext) {
+        this(url, token, authHeader, "Bearer", headers, timeoutMs, sslContext, "none");
+    }
+
+    public HttpOutput(String url, String token, String authHeader, String authScheme,
+                      Map<String, String> headers, int timeoutMs, SSLContext sslContext,
+                      String compression) {
         this.name = "http:" + url;
         this.uri = URI.create(url);
         this.token = token;
         this.authHeader = authHeader == null || authHeader.isBlank() ? "Authorization" : authHeader;
+        this.authScheme = authScheme == null ? "" : authScheme.trim();
+        this.compression = "gzip".equals(compression) ? "gzip" : "none";
         this.headers = headers == null ? Collections.emptyMap() : headers;
         this.timeout = Duration.ofMillis(Math.max(1000, timeoutMs));
         HttpClient.Builder builder = HttpClient.newBuilder().connectTimeout(timeout);
@@ -52,16 +65,25 @@ public final class HttpOutput implements OutputClient {
 
     @Override
     public void sendLogs(LogBatch batch) throws IOException {
-        byte[] body = JsonUtil.toJson(batch).getBytes(StandardCharsets.UTF_8);
+        byte[] raw = JsonUtil.toJson(batch).getBytes(StandardCharsets.UTF_8);
+        byte[] body = raw;
+        boolean gzip = "gzip".equals(compression);
+        if (gzip) {
+            body = GzipSupport.gzip(raw);
+        }
         HttpRequest.Builder req = HttpRequest.newBuilder(uri)
                 .timeout(timeout)
                 .header("Content-Type", "application/json; charset=utf-8")
                 .POST(HttpRequest.BodyPublishers.ofByteArray(body));
+        if (gzip) {
+            req.header("Content-Encoding", "gzip");
+        }
         for (Map.Entry<String, String> e : headers.entrySet()) {
             req.header(e.getKey(), e.getValue());
         }
         if (token != null && !token.isEmpty()) {
-            req.header(authHeader, "Bearer " + token);
+            String value = authScheme.isEmpty() ? token : authScheme + " " + token;
+            req.header(authHeader, value);
         }
         HttpResponse<String> resp;
         try {

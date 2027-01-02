@@ -32,6 +32,29 @@ public final class TlsSupport {
         }
     }
 
+    /**
+     * 服务端 SSLContext（syslog tls 输入）：keystore 必填（服务端证书）；
+     * truststore 可选（校验客户端证书的 CA，配合 tls.clientAuth 使用）。
+     */
+    public static SSLContext createServer(BeatConfig.Tls tls) {
+        if (tls == null || !tls.enabled) {
+            throw new IllegalArgumentException("服务端 TLS 未启用");
+        }
+        if (tls.keystore.isEmpty()) {
+            throw new IllegalArgumentException("服务端 TLS 必须配置 keystore（服务端证书库）");
+        }
+        try {
+            char[] password = password(tls, tls.keystorePasswordEnv, "keystore");
+            KeyManagerFactory kmf = TlsUtil.keyManagers(tls.keystore, tls.keystoreType, password);
+            TrustManagerFactory tmf = trustManager(tls);
+            return TlsUtil.sslContext(kmf, tmf);
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalArgumentException("服务端 TLS 初始化失败: " + e.getMessage(), e);
+        }
+    }
+
     private static TrustManagerFactory trustManager(BeatConfig.Tls tls) {
         if (tls.truststore.isEmpty()) {
             return null;

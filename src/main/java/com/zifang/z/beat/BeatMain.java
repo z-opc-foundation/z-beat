@@ -9,7 +9,7 @@ import java.util.concurrent.CountDownLatch;
 /** z-beat 入口：-c 指定配置，-t 只校验配置，-v 输出版本。 */
 public final class BeatMain {
 
-    public static final String VERSION = "2.0.0";
+    public static final String VERSION = "3.0.0";
 
     public static void main(String[] args) {
         String configPath = System.getenv("Z_BEAT_CONFIG");
@@ -46,15 +46,32 @@ public final class BeatMain {
             config = BeatConfig.load(path);
             if (configTest) {
                 StringBuilder outs = new StringBuilder();
+                boolean anyAuth = false;
                 for (BeatConfig.Output out : config.outputs) {
                     if (outs.length() > 0) outs.append(',');
-                    outs.append(out.type).append(':').append("http".equals(out.type) ? out.url
-                            : out.host + ":" + out.port);
+                    String target;
+                    if ("http".equals(out.type) || "search".equals(out.type)) {
+                        target = out.url;
+                    } else if ("file".equals(out.type)) {
+                        target = out.path;
+                    } else {
+                        target = out.host + ":" + out.port;
+                    }
+                    outs.append(out.id).append('/').append(out.type).append(':').append(target);
+                    if (out.resolveAuthToken() != null) {
+                        anyAuth = true;
+                    }
+                }
+                int processors = 0;
+                for (BeatConfig.LogInput in : config.inputs) {
+                    processors += in.processors.size();
                 }
                 System.out.println("Config OK: instanceId=" + config.instanceId
                         + " inputs=" + config.inputs.size()
+                        + " processors=" + processors
                         + " outputs=" + outs
-                        + " auth=" + (config.output.resolveAuthToken() != null ? "configured" : "none")
+                        + " auth=" + (anyAuth ? "configured" : "none")
+                        + " queueCapacity=" + config.queue.capacity
                         + " spool=" + (config.spool.enabled ? config.spool.path : "disabled")
                         + " registry=" + config.registry.path);
                 return;

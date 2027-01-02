@@ -2,18 +2,25 @@ package com.zifang.z.beat;
 
 import com.zifang.z.beat.config.BeatConfig;
 import com.zifang.z.beat.input.FileLogInput;
+import com.zifang.z.beat.input.HttpInput;
 import com.zifang.z.beat.input.LogSource;
 import com.zifang.z.beat.input.ProcessInput;
+import com.zifang.z.beat.input.ProcessingSink;
 import com.zifang.z.beat.input.SyslogInput;
 import com.zifang.z.beat.output.CollectorClient;
+import com.zifang.z.beat.output.FileOutput;
 import com.zifang.z.beat.output.HttpOutput;
 import com.zifang.z.beat.output.OutputClient;
+import com.zifang.z.beat.output.SearchOutput;
 import com.zifang.z.beat.output.TlsSupport;
 import com.zifang.z.beat.pipeline.EventPipeline;
+import com.zifang.z.beat.pipeline.OutputWorker;
 import com.zifang.z.beat.pipeline.Spool;
+import com.zifang.z.beat.processor.ProcessorChain;
 import com.zifang.z.beat.registry.FileRegistry;
 import com.zifang.z.beat.status.StatusHttpServer;
 
+import javax.net.ssl.SSLContext;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -33,7 +40,10 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/** z-beat 代理装配：多种输入源 -> 管线 -> 一个/多个输出，另带心跳、位点、状态口与热重载。 */
+/**
+ * z-beat 代理装配：多种输入源（经处理器链）-> 扇出管线 -> 多个独立输出，
+ * 另带每输出心跳、位点登记簿、状态口（/stats /health /metrics /config /reload）与热重载。
+ */
 public final class BeatAgent {
 
     private volatile BeatConfig config;
@@ -58,42 +68,66 @@ public final class BeatAgent {
         this.config = config;
         this.configPath = configPath;
         this.registry = new FileRegistry(Path.of(config.registry.path));
+
+        List<OutputWorker> workers = new ArrayList<>();
+        int index = 0;
         for (BeatConfig.Output out : config.outputs) {
-            String token = out.resolveAuthToken();
-            javax.net.ssl.SSLContext sslContext = TlsSupport.create(out.tls);
-            if ("http".equals(out.type)) {
-                outputs.add(new HttpOutput(out.url, token, out.authHeader, out.headers,
-                        out.connectTimeoutMs, sslContext));
-            } else {
-                outputs.add(new CollectorClient(out.host, out.port, token, out.connectTimeoutMs,
-                        sslContext));
+            OutputClient client = createOutput(out);
+            outputs.add(client);
+            Spool spool = null;
+            if (config.spool.enabled) {
+                // 每个输出独立盘存目录：一个输出挂掉/盘存积压不影响其它输出
+                spool = new Spool(Path.of(config.spool.path).resolve(out.id),
+                        config.spool.maxBytes, config.spool.maxBatches);
             }
+            workers.add(new OutputWorker(config.instanceId, out, client, registry, stats, spool,
+                    config.queue.capacity, config.queue.stopFlushTimeoutMs));
+            index++;
         }
-        Spool spool = config.spool.enabled
-                ? new Spool(Path.of(config.spool.path), config.spool.maxBytes, config.spool.maxBatches)
-                : null;
-        this.pipeline = new EventPipeline(config.instanceId, config.output, registry, stats,
-                outputs, spool, 8192, 5000L);
+        this.pipeline = new EventPipeline(workers);
         buildInputs(config);
         this.statusServer = config.http.enabled
                 ? new StatusHttpServer(config.http.host, config.http.port, config.instanceId, stats,
-                this::reloadNow)
+                this::reloadNow, this::configSummary)
                 : null;
+    }
+
+    private static OutputClient createOutput(BeatConfig.Output out) {
+        String token = out.resolveAuthToken();
+        SSLContext sslContext = TlsSupport.create(out.tls);
+        switch (out.type) {
+            case "http":
+                return new HttpOutput(out.url, token, out.authHeader, out.authScheme, out.headers,
+                        out.connectTimeoutMs, sslContext, out.compression);
+            case "search":
+                return new SearchOutput(out.url, out.index, token, out.authHeader, out.authScheme,
+                        out.headers, out.connectTimeoutMs, sslContext, out.compression);
+            case "file":
+                return new FileOutput(out.path);
+            case "observer":
+            default:
+                return new CollectorClient(out.host, out.port, token, out.connectTimeoutMs, sslContext);
+        }
     }
 
     private List<LogSource> createInputs(BeatConfig cfg) {
         List<LogSource> list = new ArrayList<>();
         for (BeatConfig.LogInput in : cfg.inputs) {
+            ProcessorChain chain = new ProcessorChain(in.processors);
+            ProcessingSink sink = new ProcessingSink(chain, stats, pipeline::accept);
             switch (in.type) {
                 case "syslog":
-                    list.add(new SyslogInput(in, stats, pipeline::accept));
+                    list.add(new SyslogInput(in, stats, sink));
                     break;
                 case "journald":
                 case "exec":
-                    list.add(new ProcessInput(in, stats, pipeline::accept));
+                    list.add(new ProcessInput(in, registry, stats, sink));
+                    break;
+                case "http":
+                    list.add(new HttpInput(in, stats, sink));
                     break;
                 default:
-                    list.add(new FileLogInput(in, registry, stats, pipeline::accept));
+                    list.add(new FileLogInput(in, registry, stats, sink));
                     break;
             }
         }
@@ -121,8 +155,10 @@ public final class BeatAgent {
             t.setDaemon(true);
             return t;
         });
-        heartbeatScheduler.scheduleAtFixedRate(this::heartbeat, 0L,
-                config.output.heartbeatIntervalMs, TimeUnit.MILLISECONDS);
+        for (OutputWorker worker : pipeline.workers()) {
+            heartbeatScheduler.scheduleAtFixedRate(() -> heartbeat(worker), 0L,
+                    worker.output().heartbeatIntervalMs, TimeUnit.MILLISECONDS);
+        }
         if (config.remoteConfig.enabled()) {
             configScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
                 Thread t = new Thread(r, "z-beat-config");
@@ -167,7 +203,7 @@ public final class BeatAgent {
     }
 
     /**
-     * 应用热重载后的配置：只允许输入列表变化；实例标识/输出/位点/盘存/状态口变化必须重启进程。
+     * 应用热重载后的配置：只允许输入列表变化；实例标识/输出/位点/盘存/队列/状态口变化必须重启进程。
      * 返回是否真的换了输入。
      */
     public boolean applyConfig(BeatConfig next) {
@@ -177,7 +213,7 @@ public final class BeatAgent {
         synchronized (reloadLock) {
             BeatConfig cur = this.config;
             if (!sameRuntime(cur, next)) {
-                throw new IllegalArgumentException("instanceId/outputs/registry/spool/http 变更需重启进程");
+                throw new IllegalArgumentException("instanceId/outputs/registry/spool/queue/http 变更需重启进程");
             }
             String curFp = inputsFingerprint(cur);
             String nextFp = inputsFingerprint(next);
@@ -242,6 +278,10 @@ public final class BeatAgent {
                 || a.spool.maxBytes != b.spool.maxBytes || a.spool.maxBatches != b.spool.maxBatches) {
             return false;
         }
+        if (a.queue.capacity != b.queue.capacity
+                || a.queue.stopFlushTimeoutMs != b.queue.stopFlushTimeoutMs) {
+            return false;
+        }
         if (a.http.enabled != b.http.enabled || !a.http.host.equals(b.http.host)
                 || a.http.port != b.http.port) {
             return false;
@@ -255,6 +295,69 @@ public final class BeatAgent {
             sb.append(in.fingerprint()).append('\n');
         }
         return sb.toString();
+    }
+
+    /** 状态口 GET /config 用：对外可看的脱敏配置摘要（不含密钥、不含密钥来源环境变量名）。 */
+    private Map<String, Object> configSummary() {
+        BeatConfig cfg = this.config;
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("version", BeatMain.VERSION);
+        m.put("instanceId", cfg.instanceId);
+        List<Map<String, Object>> ins = new ArrayList<>();
+        for (BeatConfig.LogInput in : cfg.inputs) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", in.id);
+            item.put("type", in.type);
+            item.put("processors", in.processors.size());
+            if ("log".equals(in.type)) {
+                item.put("paths", in.paths);
+                item.put("format", in.format);
+            } else if ("syslog".equals(in.type)) {
+                item.put("protocol", in.protocol);
+                item.put("listen", in.host + ":" + in.port);
+                item.put("framing", in.framing);
+            } else if ("http".equals(in.type)) {
+                item.put("listen", in.host + ":" + in.port);
+                item.put("path", in.httpPath);
+                item.put("auth", !in.authTokenEnv.isEmpty() || !in.authTokenFile.isEmpty());
+            }
+            ins.add(item);
+        }
+        m.put("inputs", ins);
+        List<Map<String, Object>> outs = new ArrayList<>();
+        for (BeatConfig.Output out : cfg.outputs) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", out.id);
+            item.put("type", out.type);
+            if ("observer".equals(out.type)) {
+                item.put("target", out.host + ":" + out.port);
+            } else if ("http".equals(out.type) || "search".equals(out.type)) {
+                item.put("target", out.url);
+                item.put("compression", out.compression);
+                if ("search".equals(out.type)) {
+                    item.put("index", out.index);
+                }
+            } else {
+                item.put("target", out.path);
+            }
+            item.put("batchSize", out.batchSize);
+            item.put("flushIntervalMs", out.flushIntervalMs);
+            outs.add(item);
+        }
+        m.put("outputs", outs);
+        Map<String, Object> q = new LinkedHashMap<>();
+        q.put("capacity", cfg.queue.capacity);
+        q.put("stopFlushTimeoutMs", cfg.queue.stopFlushTimeoutMs);
+        m.put("queue", q);
+        Map<String, Object> sp = new LinkedHashMap<>();
+        sp.put("enabled", cfg.spool.enabled);
+        sp.put("path", cfg.spool.path);
+        sp.put("maxBytes", cfg.spool.maxBytes);
+        sp.put("maxBatches", cfg.spool.maxBatches);
+        m.put("spool", sp);
+        m.put("registry", Map.of("path", cfg.registry.path));
+        m.put("remoteConfigEnabled", cfg.remoteConfig.enabled());
+        return m;
     }
 
     private void pollRemoteConfig() {
@@ -337,21 +440,13 @@ public final class BeatAgent {
         return registry;
     }
 
-    private void heartbeat() {
-        boolean ok = true;
-        Throwable last = null;
-        for (OutputClient out : outputs) {
-            try {
-                out.sendHeartbeat(config.instanceId);
-            } catch (IOException | RuntimeException e) {
-                ok = false;
-                last = e;
-            }
-        }
-        if (ok) {
-            stats.addHeartbeat();
-        } else {
-            stats.addHeartbeatFailure(last);
+    private void heartbeat(OutputWorker worker) {
+        String outputId = worker.outputId();
+        try {
+            worker.client().sendHeartbeat(config.instanceId);
+            stats.output(outputId).recordHeartbeat(true, null);
+        } catch (IOException | RuntimeException e) {
+            stats.output(outputId).recordHeartbeat(false, e);
         }
     }
 }

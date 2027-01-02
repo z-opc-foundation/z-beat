@@ -1,42 +1,71 @@
 # z-beat 日志采集代理
 
-服务器侧的轻量采集代理（Beats 等价物）：常驻进程，多种输入持续采集日志，
-经过统一事件管线可靠发送到一个或多个输出端，支持磁盘 spool 缓冲、热重载与远端配置拉取。
+服务器侧的轻量日志采集代理（Beats 等价物）：常驻进程，多种输入持续采集日志，
+经过可配置处理器链后，**按输出独立**可靠发送到一个或多个输出端（observer 帧协议 /
+HTTP / z-search `_bulk` / 本地 NDJSON 文件），支持磁盘 spool 缓冲、热重载与远端配置拉取。
 
 ## 基本信息
 
 | 项 | 值 |
 |---|---|
 | 父项目 | `io.github.yuku123:z-boot-parent:1.2.6` |
-| 本仓坐标 | `io.github.yuku123:z-beat:2.0.0` |
+| 本仓坐标 | `io.github.yuku123:z-beat:3.0.0` |
 | 产物 | 可执行 fat jar `target/z-beat.jar`（`java -jar target/z-beat.jar -c z-beat.json`） |
 | 依赖 | `z-observer-core`（帧协议/鉴权/日志模型）、`z-util-parser-json`；无 Spring、无 Netty |
 
 ## 能力
 
 - **输入（`inputs[].type`）**
-  - `log`：按 glob 持续 tail 文件（支持 `*`、`?`、`**` 递归、多路径），只发完整行，
-    重启从确认位点续读；可选多行合并与 JSON 日志字段抽取。
-  - `syslog`：UDP/TCP 监听，解析 RFC5424 / RFC3164（含 PRI、主机、应用、pid、时间戳、facility/severity）。
-  - `journald`：跟随 `journalctl -f -o json`（命令可覆盖），映射 `MESSAGE`/`PRIORITY`/`__REALTIME_TIMESTAMP` 等字段。
+  - `log`：按 glob 持续 tail 文件（`*`、`?`、`**` 递归、多路径），只发完整行，重启从确认位点续读；
+    多行合并、JSON 日志字段抽取；容器运行时格式 `format: text / cri / docker-json`；
+    `ignoreOlderMs` 首次发现旧文件时跳到文件尾（不补历史），`cleanInactiveMs` 定期清理已消失文件的位点条目。
+  - `syslog`：UDP/TCP/**TLS（RFC5425，`protocol: tls`，支持 mTLS）** 监听；分帧
+    `framing: auto / newline / octet-counting`（RFC6587）；解析 RFC5424（含结构化数据
+    `syslog.sd.<sdId>.<key>`、VERSION/MSGID、时间戳还原事件时间）与 RFC3164，PRI 兜底；
+    统一带 `syslog.protocol/host/app/pid/facility/severity` 字段。
+  - `journald`：跟随 `journalctl -f -o json`，默认命令自动拼 `--after-cursor=<游标>` 续读
+    （无游标时用 `since` 补历史），游标按输入持久化进登记簿；命令可覆盖。
   - `exec`：按 `intervalMs` 周期执行命令，采集 stdout 每行（可配 JSON 解析与字段）。
-- **输出（`outputs[]`，多输出扇出）**
+  - `http`：内嵌 HTTP 接收端（`host/port/path`，可选 Bearer / `X-Beat-Token` 令牌），
+    接受纯文本/NDJSON/JSON 对象/数组/`{"events":[...]}`，映射 message/level/timestamp/logger/thread/traceId/spanId
+    与 `fields` 子对象；限制 `maxBodyBytes`，返回 `{"accepted":n}`。
+- **处理器链（`inputs[].processors[]`，按序执行）**
+  - 字段改写：`add_fields`、`remove_fields`、`rename_fields`、`replace`、`regex_extract`、`json_decode`
+  - 过滤：`include_lines`、`exclude_lines`、`drop_event`（条件 `when`：`all/any/not` + 叶子
+    `field` + `equals/notEquals/contains/startsWith/endsWith/regex/exists`）
+  - 归一化：`timestamp`（iso8601 / epoch_seconds / epoch_millis / Java 格式串 + 时区）、
+    `level`（WARNING→WARN、ERR→ERROR、CRITICAL/PANIC→FATAL 等别名归一）、`add_host_metadata`
+  - 处理器丢弃的事件不投递，但仍随队列推进位点（不会因为一条被丢弃的事件卡死或跳过后续数据）。
+- **输出（`outputs[]`，每输出独立队列/线程/退避/spool；兼容旧配置单个 `output` 对象）**
   - `observer`：z-observer 私有帧协议（`AUTH` nonce + HMAC-SHA256，`LOG_BATCH` + `HEARTBEAT`）；
-  - `http`：HTTP POST JSON（兼容 `/api/logs/ingest`），支持 Bearer token / 自定义认证头；
-  - 兼容旧配置里单个 `output` 对象。
+  - `http`：HTTP POST JSON（兼容 `/api/logs/ingest`），支持 Bearer/自定义 `authScheme` 认证头、
+    附加 `headers`、`compression: gzip`；
+  - `search`：z-search / Elasticsearch 兼容 `_bulk` NDJSON 批量写入（`url` 自动拼 `/_bulk`、
+    `index` 默认 `z-beat-logs`、默认 `Authorization: ApiKey <Z_SEARCH_API_KEY>`）；
+  - `file`：NDJSON 追加写本地文件（每批 flush，便于旁路落盘/排障）。
+  - 输出 `id` 默认 `type-index`，用于队列、spool 子目录（`spool.path/<id>`）与 `/stats`、`/metrics` 标签。
 - **可靠发送与磁盘 spool**
-  - 有界队列 + 单发送线程；批次成功后才推进并落盘位点（至少一次）；
-  - 输出失败时指数退避重试，队列数据持续落盘到 spool 目录（临时文件 + 原子替换），
-    输出恢复后优先回放 spool；spool 达到上限才阻塞采集形成背压，不静默丢事件；
-  - 停机宽限期内未发完的批次写入 spool，下次启动重放。
+  - 每个输出独立的有界队列（`queue.capacity`，默认 8192）与独立发送线程；一个输出慢/挂
+    不阻塞健康输出，也不会让健康输出收到重复批次；失败只重试并盘存该输出；
+  - 多输出位点独立确认：每个文件的有效续读位点 = `max(floor, min(各输出已确认位点))`，
+    重启后已确认的输出不会重读、落后的输出仍能补发（至少一次）；`FileRegistry` 为 v2 格式，自动迁移 v1；
+  - 输出失败指数退避重试，队列数据落盘到 `<spool.path>/<outputId>`（临时文件 + 原子替换），
+    恢复后优先回放；spool 达到上限才阻塞采集形成背压，不静默丢事件；
+  - 停机宽限期内（`queue.stopFlushTimeoutMs`）未发完的批次写入各自 spool，下次启动重放。
 - **轮转/截断**：`fileKey` 变化先冲旧文件尾巴再读新文件；`size < 位点` 归零重读。
+- **配置增强**：支持 `${VAR}` / `${VAR:-default}` 环境变量展开（配置里不写明文密钥）；
+  加载期严格校验（类型、端口、正则、时区、输出 id 唯一、TLS 证书库必填等）。
 - **热重载与远端配置**
-  - `POST /status 口 /reload` 或 `SIGHUP` 重新加载本地配置文件（仅允许变更 `inputs`；
-    运行期指纹（instanceId / outputs / registry / spool / http）变化会被拒绝并保持旧配置）；
+  - `POST /reload` 或 `SIGHUP` 重新加载本地配置文件（仅允许变更 `inputs`；
+    运行期指纹（instanceId / outputs / registry / spool / queue / http）变化会被拒绝并保持旧配置）；
   - `remoteConfig.url` 定期拉取远端配置 JSON，成功后更新本地缓存；拉取失败回退最近一次
     落盘的 last-good 缓存。
-- **可观测**：本地 HTTP 状态口（默认 `127.0.0.1:5066`）提供 `GET /`、`GET /stats`、
-  `GET /health`，以及 `POST /reload`。
+- **可观测**：本地 HTTP 状态口（默认 `127.0.0.1:5066`）提供
+  - `GET /`：版本与端点索引；`GET /stats`：全局计数 + 每输出明细；
+  - `GET /health`：`up` / `degraded`（任一输出连续失败即 degraded）+ 每输出健康明细（HTTP 仍 200）；
+  - `GET /metrics`：Prometheus 文本格式（0.0.4）指标（事件读取/处理丢弃/各输出发送/失败/队列深度/spool 积压/健康等）；
+  - `GET /config`：脱敏运行配置摘要（不含令牌值）；
+  - `POST /reload`：热重载输入。
 
 ## 配置
 
@@ -57,7 +86,12 @@
       "type": "log",
       "id": "app-logs",
       "paths": ["/var/log/app/*.log"],
-      "fields": { "service": "app" }
+      "fields": { "service": "app" },
+      "processors": [
+        { "type": "level", "field": "message", "pattern": "\\b(?<level>ERROR|WARN|INFO|DEBUG)\\b" },
+        { "type": "drop_event", "when": { "field": "level", "equals": "DEBUG" } },
+        { "type": "add_host_metadata" }
+      ]
     }
   ]
 }
@@ -67,45 +101,83 @@
 |---|---|---|
 | `instanceId` | 主机名 | 上报批次与心跳里的实例标识 |
 | `output` / `outputs` | 必填 | 单输出兼容字段 / 多输出数组 |
-| `outputs[].type` | 由字段推断 | `observer`（有 host/port）或 `http`（有 url） |
+| `outputs[].id` | `type-index` | 输出标识（`[A-Za-z0-9._-]+`，唯一），用于队列/spool/指标标签 |
+| `outputs[].type` | 有 `url`→`http`，否则 `observer` | `observer` / `http` / `search` / `file` |
 | `outputs[].host` / `port` | 必填 / `14300` | observer 收端采集口 |
-| `outputs[].url` | 必填（http） | HTTP 输出地址，如 `http://127.0.0.1:8080/api/logs/ingest` |
-| `outputs[].authTokenEnv` | `Z_BEAT_COLLECTOR_TOKEN` | 共享密钥/令牌所在环境变量（兼容同名 JVM 系统属性；空串=不用环境变量） |
-| `outputs[].authTokenFile` | 空 | 密钥文件（去首尾空白）；与 env 二选一，env 优先 |
-| `outputs[].authHeader` | `Authorization` | HTTP 输出认证头名，值为 `Bearer <token>` |
-| `outputs[].headers` | `{}` | HTTP 输出附加请求头 |
-| `outputs[].batchSize` | `512` | 单批最多事件数 |
+| `outputs[].url` | 必填（http/search） | HTTP 地址；search 基准地址自动拼 `/_bulk` |
+| `outputs[].path` | 必填（file） | file 输出 NDJSON 文件路径 |
+| `outputs[].index` | `z-beat-logs` | search 输出目标索引 |
+| `outputs[].authTokenEnv` | observer `Z_BEAT_COLLECTOR_TOKEN`；search `Z_SEARCH_API_KEY`；http 空 | 令牌所在环境变量（兼容同名 JVM 系统属性；空串=不用环境变量） |
+| `outputs[].authTokenFile` | 空 | 令牌文件（去首尾空白）；env 为空时使用 |
+| `outputs[].authHeader` | `Authorization` | 认证头名 |
+| `outputs[].authScheme` | observer 空；http `Bearer`；search `ApiKey` | 认证值前缀，值 = `scheme + " " + token`（空串则只发 token） |
+| `outputs[].compression` | `none` | `gzip` 时 HTTP body 压缩并带 `Content-Encoding: gzip` |
+| `outputs[].headers` | `{}` | HTTP/search 附加请求头 |
+| `outputs[].batchSize` | `512` | 单批最多事件数（每输出独立） |
 | `outputs[].flushIntervalMs` | `1000` | 无新数据时最长攒批等待 |
 | `outputs[].maxBatchBytes` | `1048576` | 单批估算字节预算（硬上限受帧体 4MB 约束） |
 | `outputs[].retryBackoffMs` / `maxRetryBackoffMs` | `500` / `30000` | 失败重试退避 |
-| `outputs[].heartbeatIntervalMs` | `10000` | 心跳间隔 |
+| `outputs[].heartbeatIntervalMs` | `10000` | 心跳间隔（observer，每输出独立心跳） |
 | `outputs[].tls.enabled` | observer `false`；https URL `true` | 启用 TLS 配置（自制信任库/客户端证书） |
 | `outputs[].tls.truststore` / `truststoreType` | 空 / `PKCS12` | 信任库路径与类型；空 = JVM 默认信任库 |
 | `outputs[].tls.truststorePasswordEnv` | `Z_BEAT_TLS_TRUSTSTORE_PASSWORD` | 信任库口令所在环境变量（兼容同名 JVM 系统属性） |
-| `outputs[].tls.keystore` / `keystoreType` | 空 / `PKCS12` | 客户端证书库（配了即 mTLS） |
-| `outputs[].tls.keystorePasswordEnv` | `Z_BEAT_TLS_KEYSTORE_PASSWORD` | 客户端证书库口令所在环境变量 |
-| `registry.path` | `data/registry.json` | 文件位点登记簿（原子替换落盘） |
+| `outputs[].tls.keystore` / `keystoreType` | 空 / `PKCS12` | 客户端证书库 / 服务端证书库（配了即 mTLS） |
+| `outputs[].tls.keystorePasswordEnv` | `Z_BEAT_TLS_KEYSTORE_PASSWORD` | 证书库口令所在环境变量 |
+| `outputs[].tls.clientAuth` | `none` | syslog TLS 输入用：`none` / `optional` / `require`（mTLS） |
+| `queue.capacity` | `8192` | 每个输出队列容量（有界，满时阻塞采集形成背压） |
+| `queue.stopFlushTimeoutMs` | `5000` | 停机等待队列排空的宽限期，超时落 spool |
+| `registry.path` | `data/registry.json` | 文件位点登记簿（v2，多输出独立游标 + journald 游标，原子替换落盘） |
 | `spool.enabled` | `true` | 输出失败时落盘缓冲 |
-| `spool.path` | 与 registry 同目录的 `spool` | spool 批次目录 |
-| `spool.maxBytes` / `maxBatches` | 64MB / `10000` | spool 容量上限，超限触发背压 |
+| `spool.path` | 与 registry 同目录的 `spool` | spool 根目录，实际每输出一个子目录 `<spool.path>/<outputId>` |
+| `spool.maxBytes` / `maxBatches` | 64MB / `10000` | 每输出 spool 容量上限，超限触发背压 |
 | `http.enabled` / `host` / `port` | `true` / `127.0.0.1` / `5066` | 本地状态口，只绑回环 |
 | `remoteConfig.url` | 空（关闭） | 远端配置 JSON 地址 |
 | `remoteConfig.intervalMs` | `30000` | 拉取间隔 |
 | `remoteConfig.cachePath` | 空 | last-good 配置缓存路径 |
 | `inputs[].id` | `type-N` | 输入标识，同时写入事件 `logger` |
-| `inputs[].type` | `log` | `log` / `syslog` / `journald` / `exec` |
+| `inputs[].type` | `log` | `log` / `syslog` / `journald` / `exec` / `http` |
 | `inputs[].paths` | 必填（log） | glob 列表 |
-| `inputs[].protocol` / `host` / `port` | `udp` / `0.0.0.0` / 必填（syslog） | syslog 监听参数（`udp` / `tcp`） |
-| `inputs[].command` | journald 默认 `journalctl -f -o json --no-pager` | journald/exec 命令；字符串按 `/bin/sh -c` 执行 |
+| `inputs[].format` | `text` | log 输入行格式：`text` / `cri` / `docker-json` |
+| `inputs[].ignoreOlderMs` | `0`（关闭） | 首次发现且无位点的文件，若 mtime 早于该时长则从文件尾开始读 |
+| `inputs[].cleanInactiveMs` | `0`（关闭） | 定期清理已消失文件在登记簿里的位点条目（>0 生效） |
+| `inputs[].protocol` / `host` / `port` | `udp` / `0.0.0.0` / 必填（syslog） | syslog 监听参数（`udp` / `tcp` / `tls`） |
+| `inputs[].framing` | `auto` | syslog 分帧：`auto`（按首字节数字自动识别 RFC6587 octet-counting 与换行）/ `newline` / `octet-counting` |
+| `inputs[].tls` | 无 | syslog TLS 配置（`keystore` 必填；`clientAuth` 控制是否校验客户端证书） |
+| `inputs[].path` | `/` | http 输入接收路径（须以 `/` 开头） |
+| `inputs[].authTokenEnv` / `authTokenFile` | 空 | http 输入令牌（`Authorization: Bearer` 或 `X-Beat-Token`） |
+| `inputs[].maxBodyBytes` | `1048576` | http 输入请求体上限 |
+| `inputs[].command` | journald 默认 `journalctl -f -o json --no-pager` | journald/exec 命令；字符串按 `/bin/sh -c` 执行；journald 不写命令时自动拼游标/`since` |
+| `inputs[].since` | 空 | journald 无游标时的起始时间（`--since`） |
 | `inputs[].intervalMs` | `60000` | exec 执行周期 |
 | `inputs[].fields` | `{}` | 每条事件都带的静态字段 |
 | `inputs[].multiline` | 无 | `pattern`、`negate`、`maxLines`、`timeoutMs` |
 | `inputs[].json` | 关闭 | `enabled`、`messageKey`、`levelKey`、`timestampKey` |
+| `inputs[].processors` | `[]` | 处理器数组，见下 |
 | `inputs[].scanIntervalMs` | `1000` | 扫描新增/轮转文件的间隔 |
 | `inputs[].closeInactiveMs` | `300000` | 文件静默多久后关闭句柄（并冲刷残留半行/多行） |
 | `inputs[].maxLineBytes` | `1048576` | 无换行长行强制切行的上限 |
 
 事件里固定带 `log.file.path` 与 `log.offset`（文件行末尾字节偏移）字段。
+配置字符串支持 `${VAR}` 与 `${VAR:-default}` 环境变量展开（先系统环境变量、后 JVM 系统属性）。
+
+### 处理器配置速查
+
+| `type` | 关键参数 | 作用 |
+|---|---|---|
+| `add_fields` | `fields: {}` | 追加/覆盖字段 |
+| `remove_fields` | `fields: []` | 删除字段（含内置属性名） |
+| `rename_fields` | `mappings: {旧: 新}` | 重命名字段 |
+| `replace` | `fields: []`、`pattern`、`replacement` | 对字段值做正则替换 |
+| `regex_extract` | `field`（默认 `message`）、`pattern`、可选 `prefix` | 把命名分组抽取为字段 |
+| `include_lines` / `exclude_lines` | `patterns: []` | 按 message 正则保留/过滤 |
+| `drop_event` | `when: 条件` | 命中条件即丢弃（位点照常推进） |
+| `timestamp` | `field`（默认 `message`）、可选 `pattern`、`format`（`iso8601`/`epoch_seconds`/`epoch_millis`/Java 格式串）、`timezone` | 解析并设置事件时间戳 |
+| `level` | `field`（默认 `level`）、可选 `pattern` | 识别并归一化级别（只改 level，不改原文） |
+| `add_host_metadata` | 无 | 追加 `host.name` 等主机元数据 |
+| `json_decode` | `field`（默认 `message`）、可选 `messageKey`/`levelKey`/`timestampKey` | 解码 JSON 文本并合并字段/抽取核心属性 |
+
+`when` 条件：`{"all":[...]}` / `{"any":[...]}` / `{"not": cond}` 组合；叶子为
+`{"field":"level","equals":"DEBUG"}`，算子七选一：`equals / notEquals / contains / startsWith / endsWith / regex / exists`。
 
 ## 构建与运行
 
@@ -113,7 +185,7 @@
 mvn -o test
 mvn -o package -DskipTests          # 产出 target/z-beat.jar
 
-# 只校验配置
+# 只校验配置（打印实例、每输出 id/类型/目标、处理器总数、队列容量等摘要）
 java -jar target/z-beat.jar -c z-beat.json -t
 
 # 启动
@@ -122,10 +194,15 @@ java -jar target/z-beat.jar -c z-beat.json
 
 # 热重载（改完 inputs 后）
 curl -X POST http://127.0.0.1:5066/reload
+
+# 观测
+curl http://127.0.0.1:5066/health
+curl http://127.0.0.1:5066/metrics
+curl http://127.0.0.1:5066/config
 ```
 
 `deploy/z-beat.service` 是 systemd 单元样例（从 `/etc/z-beat/z-beat.env` 注入
-`Z_BEAT_COLLECTOR_TOKEN`；启用输出 TLS/mTLS 时同样从该文件注入证书库口令环境变量）。
+`Z_BEAT_COLLECTOR_TOKEN`；启用输出 TLS/mTLS 或 syslog TLS 时同样从该文件注入证书库口令环境变量）。
 
 ### 输出 TLS / mTLS
 
@@ -143,33 +220,44 @@ curl -X POST http://127.0.0.1:5066/reload
 ```
 
 - observer 输出走 `SSLSocket`，建连阶段主动握手并校验服务端主机名（HTTPS 规则）；
-- HTTP 输出（`https://`）通过 JDK `HttpClient` 使用自定义 `SSLContext`；
+- HTTP/search 输出（`https://`）通过 JDK `HttpClient` 使用自定义 `SSLContext`；
+- syslog TLS 输入（RFC5425）用 `tls.keystore` 作为服务端证书，`tls.truststore` 作为客户端 CA，
+  `tls.clientAuth: require` 开启 mTLS；
 - 口令只从 `truststorePasswordEnv` / `keystorePasswordEnv` 指向的环境变量或同名
   JVM 系统属性读取，配置文件里只写变量名。
 
 ## 语义边界
 
-- 位点只在批次成功写入所有输出之后推进；observer 协议没有应用层 ACK，发送失败以
-  socket 异常/断连为准，HTTP 以非 2xx 为准。崩溃时未确认的批次会在重启后从上次确认位点
-  重读或从 spool 回放（至少一次）。
-- 半行（未以换行结尾）不立即发出：等补齐换行、文件静默超时/停机冲刷或轮转/截断时处理。
-- 运行期不会静默丢事件；只有确定性超帧上限的单条事件会被丢弃并计入 `droppedEvents`。
-- 热重载只改输入集；输出/身份/存储等运行期配置变更需重启进程。
-- 输出侧支持 TLS/mTLS（observer 帧协议与 HTTP 输出）；输入侧（syslog TCP）暂未内置 TLS；
-  journald 之外的系统日志原生库未内置。
+- **位点推进**：每个输出独立确认批次；文件有效续读位点 = `max(floor, min(各输出已确认位点))`。
+  任一输出失败不影响其它输出确认，但落后的输出仍会让该文件从落后位点续读（该输出至少一次）；
+  所有输出都确认后文件位点才整体前移。observer 协议没有应用层 ACK，发送失败以 socket 异常/断连为准，
+  HTTP/search/file 以非 2xx / IO 异常为准。崩溃时未确认数据重启后从确认位点重读或从 spool 回放（至少一次）。
+- **处理器丢弃**：`drop_event` / `include_lines` / `exclude_lines` 丢弃的事件不投递，但以占位形式
+  随队列与批次推进位点，防止后续事件越过被丢弃事件导致丢数据；计入 `processorDropped`。
+- **半行**：未以换行结尾不立即发出：等补齐换行、文件静默超时/停机冲刷或轮转/截断时处理。
+- **事件格式**：search 输出文档 = `message / level / logger / thread / traceId / spanId / timestampMillis / @timestamp(ISO)` + `fields` 平铺；
+  file 输出为每行一条该文档的 NDJSON。
+- **运行期不会静默丢事件**；只有确定性超帧上限的单条事件会被丢弃并计入 `droppedEvents`。
+- **热重载只改输入集**；输出/身份/存储/队列等运行期配置变更需重启进程。
+- **未内置**：Kafka / z-mq 输出、Windows Event Log 输入、K8s 元数据自动 enrich（Cri 格式已支持日志行解析）、
+  syslog 的 KU 过滤与中继转发、配置中心 push 下发（仅轮询 `remoteConfig`）。
 
 ## 自研边界（下一步可做）
 
-- 输入侧 TLS（syslog over TLS）与认证授权/多租户配额；
-- 更多输入类型（Windows Event Log、K8s 容器日志元数据、syslog 更多方言）；
-- 更多输出（Kafka、z-mq、z-search 批量写入）与指标/链路采集。
+- 更多输出（Kafka、z-mq）与输出间路由（按字段/级别分流到不同输出）；
+- 更多输入类型（Windows Event Log、K8s 容器日志元数据自动 enrich、TCP/HTTP 通用 JSON 流）；
+- 处理器扩展（grok、dissect、条件处理器路由、采样/限流）；
+- 指标接入 z-observer 自身（当前只暴露 Prometheus 文本）。
 
 ## 文档目录
 
 本项目文档统一收口在 `_doc/` 下（lead 002 规范八类固定编号表，桶按需存在）:
 
 - [`_doc/001_arch/`](_doc/001_arch/) — 架构、接口、DB schema、协议、路线图
-  - [`00-overview.md`](_doc/001_arch/00-overview.md) — 总体设计（架构切分、依赖方向与已知边界）
+  - [`00-overview.md`](_doc/001_arch/00-overview.md) — 总体设计（架构切分、依赖方向与不变式）
+  - [`01-capability-matrix.md`](_doc/001_arch/01-capability-matrix.md) — 成熟采集代理能力矩阵与 z-beat 3.0 落地情况
+
+---
 
 ---
 

@@ -1,9 +1,9 @@
 package com.zifang.z.beat.input;
 
-import com.zifang.util.json.JsonUtil;
 import com.zifang.z.beat.BeatStats;
 import com.zifang.z.beat.config.BeatConfig;
 import com.zifang.z.beat.pipeline.QueuedEvent;
+import com.zifang.z.beat.processor.EventUtil;
 import com.zifang.z.beat.registry.Checkpoint;
 import com.zifang.z.beat.registry.FileRegistry;
 import com.zifang.z.observer.core.model.LogEvent;
@@ -18,10 +18,6 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
-import java.time.Instant;
-import java.time.LocalDateTime;
-import java.time.OffsetDateTime;
-import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumSet;
@@ -31,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -47,6 +44,9 @@ public final class FileLogInput implements Runnable, LogSource {
     }
 
     private static final int READ_CHUNK = 8192;
+    /** kubelet CRI 容器日志行：2026-01-02T03:04:05.123456789Z stdout F message */
+    private static final Pattern CRI_PATTERN = Pattern.compile(
+            "^(\\S+)\\s+(stdout|stderr)\\s+([PF])\\s?(.*)$", Pattern.DOTALL);
 
     private final BeatConfig.LogInput config;
     private final FileRegistry registry;
@@ -177,8 +177,13 @@ public final class FileLogInput implements Runnable, LogSource {
             if (states.containsKey(p)) continue;
             try {
                 String fileKey = fileKeyOf(p);
-                long persisted = registry.offsetFor(p.toString(), fileKey);
                 long size = Files.size(p);
+                if (config.ignoreOlderMs > 0 && registry.entry(p.toString()) == null
+                        && isOlderThan(p, nowMillis, config.ignoreOlderMs)) {
+                    // 首次发现且文件过旧：把续读起点直接抬到文件尾，不补发历史内容
+                    registry.advanceFloor(p.toString(), fileKey, size);
+                }
+                long persisted = registry.offsetFor(p.toString(), fileKey);
                 long offset = persisted;
                 if (offset > size) {
                     offset = 0L;
@@ -191,7 +196,63 @@ public final class FileLogInput implements Runnable, LogSource {
                 System.err.println("[z-beat] 打开文件失败 " + p + ": " + e.getMessage());
             }
         }
+        cleanInactive(nowMillis);
         stats.setActiveFiles(states.size());
+    }
+
+    private static boolean isOlderThan(Path p, long nowMillis, long thresholdMs) {
+        try {
+            long mtime = Files.getLastModifiedTime(p).toMillis();
+            return nowMillis - mtime > thresholdMs;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /** clean_inactive：清理已消失且超过时限的位点条目，避免登记簿无限膨胀。 */
+    private void cleanInactive(long nowMillis) {
+        if (config.cleanInactiveMs <= 0 || registry == null) {
+            return;
+        }
+        boolean changed = false;
+        for (String registered : registry.paths()) {
+            Path p = Paths.get(registered);
+            if (states.containsKey(p) || Files.exists(p)) {
+                continue;
+            }
+            if (!matchesAnyGlob(p, config.paths)) {
+                continue;
+            }
+            long updatedAt = registry.updatedAt(registered);
+            if (updatedAt > 0 && nowMillis - updatedAt >= config.cleanInactiveMs) {
+                registry.remove(registered);
+                changed = true;
+            }
+        }
+        if (changed) {
+            try {
+                registry.save();
+                stats.addRegistrySave();
+            } catch (IOException e) {
+                System.err.println("[z-beat] 清理位点后保存失败: " + e.getMessage());
+            }
+        }
+    }
+
+    /** 绝对路径是否匹配该输入的 glob（与 expand 使用同一套 glob 语义）。 */
+    static boolean matchesAnyGlob(Path absPath, List<String> globs) {
+        String rel = "/" + absPath.toAbsolutePath().normalize().toString().replace('\\', '/').replaceFirst("^/+", "");
+        for (String g : globs) {
+            String normalized = g.replace('\\', '/');
+            if (!normalized.startsWith("/")) {
+                normalized = Paths.get("").toAbsolutePath().normalize().toString().replace('\\', '/') + "/" + normalized;
+            }
+            String gRel = "/" + normalized.replaceFirst("^/+", "");
+            if (Pattern.matches(toGlobRegex(gRel.substring(1)), rel.substring(1))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void readAll(long nowMillis) throws InterruptedException {
@@ -410,88 +471,55 @@ public final class FileLogInput implements Runnable, LogSource {
     }
 
     private void emitRecord(TailState st, String rawText, long checkpointOffset) throws InterruptedException {
-        long now = System.currentTimeMillis();
-        String message = rawText;
-        String level = "INFO";
-        long timestamp = now;
-        Map<String, String> fields = new LinkedHashMap<>(config.fields);
-        fields.put("log.file.path", st.path.toString());
-        fields.put("log.offset", String.valueOf(checkpointOffset));
-        if (config.json.enabled && rawText.startsWith("{")) {
-            try {
-                Object plain = JsonUtil.toPlainValue(JsonUtil.parse(rawText));
-                if (!(plain instanceof Map)) {
-                    throw new IllegalArgumentException("不是 JSON 对象");
+        String text = rawText;
+        Long decodedTs = null;
+        Map<String, String> extraFields = new LinkedHashMap<>();
+        extraFields.put("log.file.path", st.path.toString());
+        extraFields.put("log.offset", String.valueOf(checkpointOffset));
+        if ("cri".equals(config.format)) {
+            Matcher m = CRI_PATTERN.matcher(rawText);
+            if (m.matches()) {
+                text = m.group(4);
+                extraFields.put("container.stream", m.group(2));
+                if ("P".equals(m.group(3))) {
+                    extraFields.put("log.partial", "true");
                 }
-                @SuppressWarnings("unchecked")
-                Map<String, Object> parsed = (Map<String, Object>) plain;
-                Object msgVal = parsed.get(config.json.messageKey);
-                if (msgVal != null) {
-                    message = String.valueOf(msgVal);
-                }
-                Object lvlVal = parsed.get(config.json.levelKey);
-                if (lvlVal != null && !String.valueOf(lvlVal).trim().isEmpty()) {
-                    level = String.valueOf(lvlVal).trim().toUpperCase();
-                }
-                Object tsVal = parsed.get(config.json.timestampKey);
-                Long parsedTs = parseTimestamp(tsVal);
-                if (parsedTs != null) {
-                    timestamp = parsedTs;
-                }
-                for (Map.Entry<String, Object> e : parsed.entrySet()) {
-                    String k = e.getKey();
-                    if (k == null || e.getValue() == null) continue;
-                    if (k.equals(config.json.messageKey) || k.equals(config.json.levelKey)
-                            || k.equals(config.json.timestampKey)) {
-                        continue;
+                decodedTs = EventParser.parseTimestamp(m.group(1));
+            }
+        } else if ("docker-json".equals(config.format)) {
+            String trimmed = rawText.trim();
+            if (trimmed.startsWith("{")) {
+                try {
+                    Object plain = com.zifang.util.json.JsonUtil.toPlainValue(com.zifang.util.json.JsonUtil.parse(trimmed));
+                    if (plain instanceof Map) {
+                        Map<?, ?> parsed = (Map<?, ?>) plain;
+                        Object logVal = parsed.get("log");
+                        if (logVal != null) {
+                            String msg = String.valueOf(logVal);
+                            // docker-json 的 log 字段自带换行
+                            if (msg.endsWith("\n")) {
+                                msg = msg.substring(0, msg.length() - 1);
+                            }
+                            text = msg;
+                        }
+                        Object streamVal = parsed.get("stream");
+                        if (streamVal != null) {
+                            extraFields.put("container.stream", String.valueOf(streamVal));
+                        }
+                        decodedTs = EventParser.parseTimestamp(parsed.get("time"));
                     }
-                    Object v = e.getValue();
-                    fields.put(k, v instanceof Map || v instanceof List ? JsonUtil.toJson(v) : String.valueOf(v));
+                } catch (RuntimeException ignored) {
+                    // 非 docker-json 行：按原文处理
                 }
-            } catch (RuntimeException e) {
-                stats.addJsonParseFailure();
             }
         }
-        LogEvent event = LogEvent.builder()
-                .timestampMillis(timestamp)
-                .level(level)
-                .logger(config.id)
-                .thread("z-beat")
-                .message(message == null ? "" : message)
-                .fields(fields)
-                .build();
+        LogEvent event = EventParser.build(config.id, text, config.fields, config.json, extraFields,
+                stats, "INFO", "z-beat");
+        if (decodedTs != null) {
+            event = EventUtil.withTimestamp(event, decodedTs);
+        }
         stats.addReadEvent();
         sink.accept(new QueuedEvent(event, new Checkpoint(st.path.toString(), st.fileKey, checkpointOffset)));
-    }
-
-    private static Long parseTimestamp(Object v) {
-        if (v == null) return null;
-        if (v instanceof Number) {
-            long n = ((Number) v).longValue();
-            return n > 0 ? n : null;
-        }
-        String s = String.valueOf(v).trim();
-        if (s.isEmpty()) return null;
-        try {
-            return Long.parseLong(s);
-        } catch (NumberFormatException ignored) {
-            // fallthrough
-        }
-        try {
-            return Instant.parse(s).toEpochMilli();
-        } catch (RuntimeException ignored) {
-            // fallthrough
-        }
-        try {
-            return OffsetDateTime.parse(s).toInstant().toEpochMilli();
-        } catch (RuntimeException ignored) {
-            // fallthrough
-        }
-        try {
-            return LocalDateTime.parse(s).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
-        } catch (RuntimeException ignored) {
-            return null;
-        }
     }
 
     private void openRaf(TailState st) {
