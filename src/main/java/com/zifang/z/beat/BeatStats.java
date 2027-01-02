@@ -148,6 +148,10 @@ public final class BeatStats {
         return sum(c -> c.queueDepth.get());
     }
 
+    public long filteredEvents() {
+        return sum(c -> c.filteredEvents.get());
+    }
+
     public long lastSendAtMillis() {
         long max = 0L;
         for (OutputCounters c : outputs.values()) {
@@ -196,6 +200,7 @@ public final class BeatStats {
         m.put("sendFailures", sendFailures());
         m.put("retries", retries());
         m.put("droppedEvents", droppedEvents());
+        m.put("filteredEvents", filteredEvents());
         m.put("jsonParseFailures", jsonParseFailures.get());
         m.put("heartbeats", heartbeats());
         m.put("heartbeatFailures", heartbeatFailures());
@@ -230,6 +235,7 @@ public final class BeatStats {
         final AtomicLong retries = new AtomicLong();
         final AtomicLong droppedEvents = new AtomicLong();
         final AtomicLong skippedEvents = new AtomicLong();
+        final AtomicLong filteredEvents = new AtomicLong();
         final AtomicLong spooledEvents = new AtomicLong();
         final AtomicLong spoolBatches = new AtomicLong();
         final AtomicLong replayedBatches = new AtomicLong();
@@ -274,6 +280,10 @@ public final class BeatStats {
 
         public void recordSkipped(long n) {
             skippedEvents.addAndGet(n);
+        }
+
+        public void recordFiltered(long n) {
+            filteredEvents.addAndGet(n);
         }
 
         public void recordSpooled(long n) {
@@ -325,6 +335,10 @@ public final class BeatStats {
             return droppedEvents.get();
         }
 
+        public long filteredEvents() {
+            return filteredEvents.get();
+        }
+
         public long spoolPending() {
             return spoolPending.get();
         }
@@ -353,6 +367,7 @@ public final class BeatStats {
             m.put("retries", retries.get());
             m.put("droppedEvents", droppedEvents.get());
             m.put("skippedEvents", skippedEvents.get());
+            m.put("filteredEvents", filteredEvents.get());
             m.put("spooledEvents", spooledEvents.get());
             m.put("spoolBatches", spoolBatches.get());
             m.put("replayedBatches", replayedBatches.get());

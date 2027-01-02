@@ -36,17 +36,30 @@ public final class EventPipeline {
 
     public void accept(QueuedEvent event) throws InterruptedException {
         List<OutputWorker> blocked = null;
+        List<QueuedEvent> blockedEvents = null;
         for (OutputWorker w : workers) {
-            if (!w.tryAccept(event)) {
+            QueuedEvent target = event;
+            if (!event.dropped && event.event != null && !w.matchesRoute(event.inputId, event.event)) {
+                w.recordFiltered(1);
+                if (event.checkpoint == null) {
+                    // 路由排除且无位点（syslog/http 等）：不需要占位推进
+                    continue;
+                }
+                // 路由排除但有位点：用占位事件推进该输出游标，否则它会卡住文件整体位点
+                target = new QueuedEvent(event.event, event.checkpoint, true, event.inputId);
+            }
+            if (!w.tryAccept(target)) {
                 if (blocked == null) {
                     blocked = new ArrayList<>();
+                    blockedEvents = new ArrayList<>();
                 }
                 blocked.add(w);
+                blockedEvents.add(target);
             }
         }
         if (blocked != null) {
-            for (OutputWorker w : blocked) {
-                w.accept(event);
+            for (int i = 0; i < blocked.size(); i++) {
+                blocked.get(i).accept(blockedEvents.get(i));
             }
         }
     }

@@ -14,14 +14,21 @@ public final class QueuedEvent {
     public final LogEvent event;
     public final Checkpoint checkpoint;
     public final boolean dropped;
+    /** 来源输入 id（由 ProcessingSink 注入，用于输出路由；旧直接构造时可为 null）。 */
+    public final String inputId;
 
     public QueuedEvent(LogEvent event, Checkpoint checkpoint) {
-        this(event, checkpoint, false);
+        this(event, checkpoint, false, null);
     }
 
     public QueuedEvent(LogEvent event, Checkpoint checkpoint, boolean dropped) {
+        this(event, checkpoint, dropped, null);
+    }
+
+    public QueuedEvent(LogEvent event, Checkpoint checkpoint, boolean dropped, String inputId) {
         this.event = event;
         this.checkpoint = checkpoint;
         this.dropped = dropped;
+        this.inputId = inputId;
     }
 }

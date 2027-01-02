@@ -19,6 +19,7 @@
       "id": "search-1",
       "url": "http://127.0.0.1:9200",
       "index": "z-beat-logs",
+      "inputs": ["app-logs", "containers"],
       "authTokenEnv": "Z_SEARCH_API_KEY",
       "authHeader": "Authorization",
       "authScheme": "ApiKey",
@@ -117,6 +118,11 @@
         },
         {
           "type": "add_host_metadata"
+        },
+        {
+          "type": "sample",
+          "percent": 100,
+          "field": "user"
         }
       ],
       "scanIntervalMs": 1000,

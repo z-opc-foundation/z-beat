@@ -2,6 +2,10 @@ package com.zifang.z.beat.input;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.HttpsConfigurator;
+import com.sun.net.httpserver.HttpsParameters;
+import com.sun.net.httpserver.HttpsServer;
+import com.zifang.z.beat.output.TlsSupport;
 import com.zifang.util.json.JsonUtil;
 import com.zifang.z.beat.BeatStats;
 import com.zifang.z.beat.config.BeatConfig;
@@ -23,6 +27,8 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
 
 /**
  * HTTP 输入：内置轻量接收端（POST），让应用/脚本/边缘网关直接推送日志。
@@ -58,7 +64,26 @@ public final class HttpInput implements LogSource {
             return;
         }
         try {
-            HttpServer s = HttpServer.create(new InetSocketAddress(config.host, config.port), 64);
+            HttpServer s;
+            if (config.tls != null && config.tls.enabled) {
+                SSLContext ctx = TlsSupport.createServer(config.tls);
+                HttpsServer https = HttpsServer.create(new InetSocketAddress(config.host, config.port), 64);
+                https.setHttpsConfigurator(new HttpsConfigurator(ctx) {
+                    @Override
+                    public void configure(HttpsParameters params) {
+                        SSLParameters sslParams = getSSLContext().getDefaultSSLParameters();
+                        if ("require".equals(config.tls.clientAuth)) {
+                            sslParams.setNeedClientAuth(true);
+                        } else if ("optional".equals(config.tls.clientAuth)) {
+                            sslParams.setWantClientAuth(true);
+                        }
+                        params.setSSLParameters(sslParams);
+                    }
+                });
+                s = https;
+            } else {
+                s = HttpServer.create(new InetSocketAddress(config.host, config.port), 64);
+            }
             AtomicInteger seq = new AtomicInteger();
             this.executor = Executors.newFixedThreadPool(4, r -> {
                 Thread t = new Thread(r, "z-beat-http-" + config.id + "-" + seq.incrementAndGet());

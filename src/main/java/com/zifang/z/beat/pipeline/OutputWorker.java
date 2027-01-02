@@ -74,6 +74,23 @@ public final class OutputWorker implements Runnable {
         return output;
     }
 
+    /** 路由判定：输出配置了 inputs 白名单 / when 条件时，只有命中才投递。 */
+    public boolean matchesRoute(String inputId, LogEvent event) {
+        if (!output.inputIds.isEmpty()) {
+            if (inputId == null || !output.inputIds.contains(inputId)) {
+                return false;
+            }
+        }
+        if (output.routeCondition != null && (event == null || !output.routeCondition.test(event))) {
+            return false;
+        }
+        return true;
+    }
+
+    public void recordFiltered(long n) {
+        counters.recordFiltered(n);
+    }
+
     public int queueSize() {
         return queue.size();
     }

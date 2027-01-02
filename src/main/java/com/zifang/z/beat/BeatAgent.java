@@ -114,7 +114,7 @@ public final class BeatAgent {
         List<LogSource> list = new ArrayList<>();
         for (BeatConfig.LogInput in : cfg.inputs) {
             ProcessorChain chain = new ProcessorChain(in.processors);
-            ProcessingSink sink = new ProcessingSink(chain, stats, pipeline::accept);
+            ProcessingSink sink = new ProcessingSink(in.id, chain, stats, pipeline::accept);
             switch (in.type) {
                 case "syslog":
                     list.add(new SyslogInput(in, stats, sink));

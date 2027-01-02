@@ -3,6 +3,7 @@ package com.zifang.z.beat.config;
 import com.zifang.util.core.lang.StringUtil;
 import com.zifang.util.json.JsonUtil;
 import com.zifang.z.beat.processor.Processor;
+import com.zifang.z.beat.processor.Conditions;
 import com.zifang.z.beat.processor.ProcessorFactory;
 
 import java.io.IOException;
@@ -173,6 +174,17 @@ public final class BeatConfig {
         if (inputs.isEmpty()) {
             throw new IllegalArgumentException("inputs 至少包含一个输入");
         }
+        Set<String> inputIds = new HashSet<>();
+        for (LogInput in : inputs) {
+            inputIds.add(in.id);
+        }
+        for (Output out : outputs) {
+            for (String ref : out.inputIds) {
+                if (!inputIds.contains(ref)) {
+                    throw new IllegalArgumentException("outputs[" + out.id + "].inputs 引用了不存在的输入 id: " + ref);
+                }
+            }
+        }
         return new BeatConfig(instanceId.trim(), primary, outputs, registry, spool, http,
                 remoteConfig, queue, inputs);
     }
@@ -232,13 +244,19 @@ public final class BeatConfig {
         public final long maxRetryBackoffMs;
         public final long heartbeatIntervalMs;
         public final Tls tls;
+        /** 路由白名单：只接收这些输入 id 的事件；空 = 全部输入。 */
+        public final List<String> inputIds;
+        /** 路由条件：只有 when 命中的事件才投递；null = 不过滤。 */
+        public final Conditions.Condition routeCondition;
+        private final String routeSpec;
 
         private Output(String id, String type, String host, int port, String url, String path,
                        String index, String authTokenEnv, String authTokenFile, String authHeader,
                        String authScheme, String compression, Map<String, String> headers,
                        int connectTimeoutMs, int batchSize, long flushIntervalMs,
                        int maxBatchBytes, long retryBackoffMs, long maxRetryBackoffMs,
-                       long heartbeatIntervalMs, Tls tls) {
+                       long heartbeatIntervalMs, Tls tls,
+                       List<String> inputIds, Conditions.Condition routeCondition, String routeSpec) {
             this.id = id;
             this.type = type;
             this.host = host;
@@ -260,6 +278,9 @@ public final class BeatConfig {
             this.maxRetryBackoffMs = maxRetryBackoffMs;
             this.heartbeatIntervalMs = heartbeatIntervalMs;
             this.tls = tls;
+            this.inputIds = Collections.unmodifiableList(new ArrayList<>(inputIds));
+            this.routeCondition = routeCondition;
+            this.routeSpec = routeSpec;
         }
 
         static Output fromMap(Map<String, Object> m, int index) {
@@ -348,10 +369,35 @@ public final class BeatConfig {
             long heartbeat = positiveLong(m, "heartbeatIntervalMs", 10000L);
             boolean defaultTls = ("http".equals(type) || "search".equals(type)) && url.startsWith("https://");
             Tls tls = Tls.fromMap(m.get("tls"), defaultTls);
+            List<String> inputIds = new ArrayList<>();
+            Object routeInputs = m.get("inputs");
+            if (routeInputs != null) {
+                if (!(routeInputs instanceof List)) {
+                    throw new IllegalArgumentException("outputs[" + index + "].inputs 必须是数组（输入 id 列表）");
+                }
+                for (Object o : (List<?>) routeInputs) {
+                    String sid = o == null ? "" : String.valueOf(o).trim();
+                    if (sid.isEmpty()) {
+                        throw new IllegalArgumentException("outputs[" + index + "].inputs 元素不能为空");
+                    }
+                    inputIds.add(sid);
+                }
+            }
+            Conditions.Condition routeCondition = null;
+            String routeSpec = "";
+            if (m.get("when") != null) {
+                try {
+                    routeCondition = Conditions.parse(m.get("when"));
+                } catch (IllegalArgumentException e) {
+                    throw new IllegalArgumentException("outputs[" + index + "].when 非法: " + e.getMessage(), e);
+                }
+                routeSpec = JsonUtil.toJson(m.get("when"));
+            }
             return new Output(id, type, host, port, url, filePath, indexName,
                     StringUtil.trimToEmpty(env), StringUtil.trimToEmpty(file), authHeader,
                     authScheme, compression, headers, connectTimeoutMs, batchSize, flushIntervalMs,
-                    maxBatchBytes, backoff, maxBackoff, heartbeat, tls);
+                    maxBatchBytes, backoff, maxBackoff, heartbeat, tls,
+                    inputIds, routeCondition, routeSpec);
         }
 
         /**
@@ -369,7 +415,7 @@ public final class BeatConfig {
                     + authScheme + "|" + compression + "|" + headers + "|" + connectTimeoutMs
                     + "|" + batchSize + "|" + flushIntervalMs + "|" + maxBatchBytes + "|"
                     + retryBackoffMs + "|" + maxRetryBackoffMs + "|" + heartbeatIntervalMs
-                    + "|" + tls.fingerprint();
+                    + "|" + tls.fingerprint() + "|" + inputIds + "|" + routeSpec;
         }
     }
 
@@ -719,6 +765,10 @@ public final class BeatConfig {
                 }
                 if (host.isEmpty()) {
                     host = "0.0.0.0";
+                }
+                if (tls.enabled && tls.keystore.isEmpty()) {
+                    throw new IllegalArgumentException(
+                            "inputs[" + index + "].tls 启用时必须配置 tls.keystore（服务端证书库）");
                 }
             }
 

@@ -1,6 +1,6 @@
 # 01 · 能力矩阵（对标 Filebeat / Fluent Bit / Vector）
 
-> 口径：2027-01-02，`z-beat 3.0.0`。✅ 已实现；◐ 部分覆盖；— 未内置（见「未做与理由」）。
+> 口径：2027-01-02，`z-beat 3.1.0`。✅ 已实现；◐ 部分覆盖；— 未内置（见「未做与理由」）。
 
 ## 1. 采集输入（Sources）
 
@@ -15,7 +15,7 @@
 | syslog 分帧 auto / octet-counting | — | ✅ | ✅ | ✅ | `framing: auto/newline/octet-counting` |
 | journald + 游标续读 | ✅(systemd) | 部分 | ✅ | ✅ | 默认 `journalctl -f -o json` + `--after-cursor` / `since` |
 | exec / 周期命令 | — | ✅ | ✅ | ✅ | `exec` 输入 `intervalMs` |
-| HTTP 推送接收 | ✅ | ✅ | ✅ | ✅ | `http` 输入：token、文本/NDJSON/JSON、`maxBodyBytes` |
+| HTTP 推送接收 | ✅ | ✅ | ✅ | ✅ | `http` 输入：token、文本/NDJSON/JSON、`maxBodyBytes`、HTTPS/mTLS |
 | Windows Event Log | ✅ | ✅ | ✅ | — | Linux 生态优先，JNA/WinAPI 依赖重 |
 | Kafka / MQ / Redis 输入 | ✅ | ✅ | ✅ | — | 有 z-mq 后可补 |
 | K8s 元数据自动 enrich | ✅ | ✅ | ✅ | — | 需 K8s API watch，当前可用 `fields` 静态标注 |
@@ -35,7 +35,7 @@
 | Grok / Dissect 模板 | ✅ | ✅ | ✅ | — | Java 生态可后续加；正则命名分组已覆盖主要场景 |
 | 多行合并 | ✅ | ✅ | ✅ | ✅ | 输入级 `multiline` |
 | 脱敏 / 删除敏感字段 | ✅ | ✅ | ✅ | — | 可用 `replace` + `remove_fields` 组合近似 |
-| 采样 / 限流 | ✅ | ✅ | ✅ | — | 处理器侧可后续加 `sampling` |
+| 采样 / 限流 | ✅ | ✅ | ✅ | ◐ | `sample`（百分比 + 字段确定性分桶）；限流未做 |
 
 ## 3. 输出与可靠性（Sinks & Delivery）
 
@@ -49,7 +49,7 @@
 | 停机冲刷宽限期 | ✅ | ✅ | ✅ | ✅ | `queue.stopFlushTimeoutMs`，超时落 spool |
 | gzip 压缩 | ✅ | ✅ | ✅ | ✅ | `compression: gzip` |
 | 输出 TLS / mTLS | ✅ | ✅ | ✅ | ✅ | observer SSLSocket / https HttpClient |
-| 输出间路由 / 条件分流 | ✅ | ✅ | ✅ | — | 当前全部输入扇出到全部输出 |
+| 输出间路由 / 条件分流 | ✅ | ✅ | ✅ | ✅ | `outputs[].inputs` 白名单 + `outputs[].when` 条件；按输出独立过滤并占位推进位点 |
 | 批量聚合 / 编码转换 | ✅ | ✅ | ✅ | ✅ | NDJSON（search/file）/ JSON 批次（http/observer） |
 | 死信队列 | ✅ | ✅ | ✅ | — | spool 相当于持久缓冲；无单独 DLQ 语义 |
 
@@ -73,5 +73,5 @@
   Vector（Rust 高吞吐：拓扑式 source->transform->sink、可观测性）。
 - z-beat 的定位是 **z-opc-foundation 组织内的轻量 Java 采集代理**：零 Spring/Netty，依赖只有 `z-observer-core` 与 `z-util-parser-json`，
   因此优先补齐「采集 → 处理 → 可靠多输出 → 观测」主链路，以及组织内已有消费端（`z-observer` 帧协议、`z-search` 的 ES 风格 `_bulk`）。
-- **未做项（Kafka/MQ 输出、Windows Event Log、K8s watch、grok/dissect、采样限流、输出路由、DLQ）** 不阻塞现有主链路；
-  其中 Kafka/z-mq 输出与输出路由需要先确定组织内消息队列客户端坐标与路由配置语法，grok 需要引入额外模板库依赖，均留作后续版本。
+- **未做项（Kafka/MQ 输出、Windows Event Log、K8s watch、grok/dissect、限流/去重、DLQ）** 不阻塞现有主链路；
+  其中 Kafka/z-mq 输出需要先确定组织内消息队列客户端坐标，grok 需要引入额外模板库依赖，均留作后续版本。

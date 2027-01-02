@@ -185,4 +185,36 @@ class ProcessorTest {
         assertThrows(IllegalArgumentException.class, () -> chain("[{\"type\":\"timestamp\",\"timezone\":\"Mars/Base\"}]"));
         assertThrows(IllegalArgumentException.class, () -> chain("{}"));
     }
+
+    @Test
+    void sample按百分比与字段确定性采样() {
+        LogEvent e = event("order paid");
+        assertNotNull(chain("[{\"type\":\"sample\",\"percent\":100}]").apply(e, new BeatStats()));
+        assertNull(chain("[{\"type\":\"sample\",\"percent\":0}]").apply(e, new BeatStats()));
+        // 确定性：同一键多次判定结果一致，且 50% 采样在 1000 个键上分布合理
+        ProcessorChain c = chain("[{\"type\":\"sample\",\"percent\":50,\"field\":\"userId\"}]");
+        int kept = 0;
+        for (int i = 0; i < 1000; i++) {
+            Map<String, String> fields = new LinkedHashMap<>();
+            fields.put("userId", "user-" + i);
+            LogEvent ev = LogEvent.builder().timestampMillis(1L).level("INFO").message("m")
+                    .fields(fields).build();
+            boolean a = c.apply(ev, new BeatStats()) != null;
+            boolean b = c.apply(ev, new BeatStats()) != null;
+            assertEquals(a, b);
+            if (a) kept++;
+        }
+        assertTrue(kept > 350 && kept < 650, "kept=" + kept);
+        // 字段缺失时回退按 message 哈希，行为仍确定
+        boolean m1 = c.apply(e, new BeatStats()) != null;
+        boolean m2 = c.apply(e, new BeatStats()) != null;
+        assertEquals(m1, m2);
+    }
+
+    @Test
+    void 非法sample配置报错() {
+        assertThrows(IllegalArgumentException.class, () -> chain("[{\"type\":\"sample\",\"percent\":-1}]"));
+        assertThrows(IllegalArgumentException.class, () -> chain("[{\"type\":\"sample\",\"percent\":101}]"));
+        assertThrows(IllegalArgumentException.class, () -> chain("[{\"type\":\"sample\",\"percent\":\"abc\"}]"));
+    }
 }

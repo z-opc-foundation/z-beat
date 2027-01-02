@@ -9,7 +9,7 @@ HTTP / z-search `_bulk` / 本地 NDJSON 文件），支持磁盘 spool 缓冲、
 | 项 | 值 |
 |---|---|
 | 父项目 | `io.github.yuku123:z-boot-parent:1.2.6` |
-| 本仓坐标 | `io.github.yuku123:z-beat:3.0.0` |
+| 本仓坐标 | `io.github.yuku123:z-beat:3.1.0` |
 | 产物 | 可执行 fat jar `target/z-beat.jar`（`java -jar target/z-beat.jar -c z-beat.json`） |
 | 依赖 | `z-observer-core`（帧协议/鉴权/日志模型）、`z-util-parser-json`；无 Spring、无 Netty |
 
@@ -26,7 +26,8 @@ HTTP / z-search `_bulk` / 本地 NDJSON 文件），支持磁盘 spool 缓冲、
   - `journald`：跟随 `journalctl -f -o json`，默认命令自动拼 `--after-cursor=<游标>` 续读
     （无游标时用 `since` 补历史），游标按输入持久化进登记簿；命令可覆盖。
   - `exec`：按 `intervalMs` 周期执行命令，采集 stdout 每行（可配 JSON 解析与字段）。
-  - `http`：内嵌 HTTP 接收端（`host/port/path`，可选 Bearer / `X-Beat-Token` 令牌），
+  - `http`：内嵌 HTTP/HTTPS 接收端（`host/port/path`，可选 Bearer / `X-Beat-Token` 令牌；
+    配 `tls.keystore` 即启用 TLS，`tls.clientAuth` 可开 mTLS），
     接受纯文本/NDJSON/JSON 对象/数组/`{"events":[...]}`，映射 message/level/timestamp/logger/thread/traceId/spanId
     与 `fields` 子对象；限制 `maxBodyBytes`，返回 `{"accepted":n}`。
 - **处理器链（`inputs[].processors[]`，按序执行）**
@@ -35,6 +36,8 @@ HTTP / z-search `_bulk` / 本地 NDJSON 文件），支持磁盘 spool 缓冲、
     `field` + `equals/notEquals/contains/startsWith/endsWith/regex/exists`）
   - 归一化：`timestamp`（iso8601 / epoch_seconds / epoch_millis / Java 格式串 + 时区）、
     `level`（WARNING→WARN、ERR→ERROR、CRITICAL/PANIC→FATAL 等别名归一）、`add_host_metadata`
+  - 采样：`sample`（`percent` 0–100；配 `field` 按该字段做 FNV-1a 确定性分桶，同键结果跨重启稳定，
+    不配则随机采样）
   - 处理器丢弃的事件不投递，但仍随队列推进位点（不会因为一条被丢弃的事件卡死或跳过后续数据）。
 - **输出（`outputs[]`，每输出独立队列/线程/退避/spool；兼容旧配置单个 `output` 对象）**
   - `observer`：z-observer 私有帧协议（`AUTH` nonce + HMAC-SHA256，`LOG_BATCH` + `HEARTBEAT`）；
@@ -113,6 +116,8 @@ HTTP / z-search `_bulk` / 本地 NDJSON 文件），支持磁盘 spool 缓冲、
 | `outputs[].authScheme` | observer 空；http `Bearer`；search `ApiKey` | 认证值前缀，值 = `scheme + " " + token`（空串则只发 token） |
 | `outputs[].compression` | `none` | `gzip` 时 HTTP body 压缩并带 `Content-Encoding: gzip` |
 | `outputs[].headers` | `{}` | HTTP/search 附加请求头 |
+| `outputs[].inputs` | 空（全部输入） | 路由白名单：只投递这些输入 id 的事件（须为已存在的输入 id） |
+| `outputs[].when` | 空（不过滤） | 路由条件（`all/any/not` + `equals/notEquals/contains/startsWith/endsWith/regex/exists`），命中才投递 |
 | `outputs[].batchSize` | `512` | 单批最多事件数（每输出独立） |
 | `outputs[].flushIntervalMs` | `1000` | 无新数据时最长攒批等待 |
 | `outputs[].maxBatchBytes` | `1048576` | 单批估算字节预算（硬上限受帧体 4MB 约束） |
@@ -142,7 +147,7 @@ HTTP / z-search `_bulk` / 本地 NDJSON 文件），支持磁盘 spool 缓冲、
 | `inputs[].cleanInactiveMs` | `0`（关闭） | 定期清理已消失文件在登记簿里的位点条目（>0 生效） |
 | `inputs[].protocol` / `host` / `port` | `udp` / `0.0.0.0` / 必填（syslog） | syslog 监听参数（`udp` / `tcp` / `tls`） |
 | `inputs[].framing` | `auto` | syslog 分帧：`auto`（按首字节数字自动识别 RFC6587 octet-counting 与换行）/ `newline` / `octet-counting` |
-| `inputs[].tls` | 无 | syslog TLS 配置（`keystore` 必填；`clientAuth` 控制是否校验客户端证书） |
+| `inputs[].tls` | 无 | syslog / http 输入的 TLS 配置（`keystore` 必填；`clientAuth` 控制是否校验客户端证书） |
 | `inputs[].path` | `/` | http 输入接收路径（须以 `/` 开头） |
 | `inputs[].authTokenEnv` / `authTokenFile` | 空 | http 输入令牌（`Authorization: Bearer` 或 `X-Beat-Token`） |
 | `inputs[].maxBodyBytes` | `1048576` | http 输入请求体上限 |
@@ -174,6 +179,7 @@ HTTP / z-search `_bulk` / 本地 NDJSON 文件），支持磁盘 spool 缓冲、
 | `timestamp` | `field`（默认 `message`）、可选 `pattern`、`format`（`iso8601`/`epoch_seconds`/`epoch_millis`/Java 格式串）、`timezone` | 解析并设置事件时间戳 |
 | `level` | `field`（默认 `level`）、可选 `pattern` | 识别并归一化级别（只改 level，不改原文） |
 | `add_host_metadata` | 无 | 追加 `host.name` 等主机元数据 |
+| `sample` | `percent`（0–100，默认 10）、可选 `field` | 按百分比采样保留事件；配 `field` 时按字段哈希确定性分桶 |
 | `json_decode` | `field`（默认 `message`）、可选 `messageKey`/`levelKey`/`timestampKey` | 解码 JSON 文本并合并字段/抽取核心属性 |
 
 `when` 条件：`{"all":[...]}` / `{"any":[...]}` / `{"not": cond}` 组合；叶子为
@@ -239,14 +245,16 @@ curl http://127.0.0.1:5066/config
   file 输出为每行一条该文档的 NDJSON。
 - **运行期不会静默丢事件**；只有确定性超帧上限的单条事件会被丢弃并计入 `droppedEvents`。
 - **热重载只改输入集**；输出/身份/存储/队列等运行期配置变更需重启进程。
+- **输出路由**：仅按「输入 id 白名单 + when 条件」筛选，不支持同一事件复制多份到同一输出或跨输出改写；
+  路由排除但仍带文件位点的事件以占位推进该输出游标，避免拖住文件整体续读位置。
 - **未内置**：Kafka / z-mq 输出、Windows Event Log 输入、K8s 元数据自动 enrich（Cri 格式已支持日志行解析）、
   syslog 的 KU 过滤与中继转发、配置中心 push 下发（仅轮询 `remoteConfig`）。
 
 ## 自研边界（下一步可做）
 
-- 更多输出（Kafka、z-mq）与输出间路由（按字段/级别分流到不同输出）；
-- 更多输入类型（Windows Event Log、K8s 容器日志元数据自动 enrich、TCP/HTTP 通用 JSON 流）；
-- 处理器扩展（grok、dissect、条件处理器路由、采样/限流）；
+- 更多输出（Kafka、z-mq）；
+- 更多输入类型（Windows Event Log、K8s 容器日志元数据自动 enrich、TCP 通用 JSON 流）；
+- 处理器扩展（grok、dissect、限流/去重）；
 - 指标接入 z-observer 自身（当前只暴露 Prometheus 文本）。
 
 ## 文档目录

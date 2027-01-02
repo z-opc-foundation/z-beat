@@ -226,6 +226,13 @@ public final class StatusHttpServer {
                     .append(e.getValue().droppedEvents()).append('\n');
         }
 
+        sb.append("# HELP z_beat_output_filtered_events_total 各输出因路由规则未投递的事件数\n");
+        sb.append("# TYPE z_beat_output_filtered_events_total counter\n");
+        for (Map.Entry<String, BeatStats.OutputCounters> e : stats.outputs().entrySet()) {
+            sb.append("z_beat_output_filtered_events_total{output=\"").append(label(e.getKey())).append("\"} ")
+                    .append(e.getValue().filteredEvents()).append('\n');
+        }
+
         sb.append("# HELP z_beat_output_queue_depth 各输出内存队列当前深度\n");
         sb.append("# TYPE z_beat_output_queue_depth gauge\n");
         for (Map.Entry<String, BeatStats.OutputCounters> e : stats.outputs().entrySet()) {

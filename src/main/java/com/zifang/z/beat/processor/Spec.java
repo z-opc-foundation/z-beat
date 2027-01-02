@@ -92,6 +92,21 @@ final class Spec {
         return v;
     }
 
+    static double doubleVal(Map<String, Object> m, String key, double fallback, String where) {
+        Object v = m.get(key);
+        if (v == null) {
+            return fallback;
+        }
+        if (v instanceof Number) {
+            return ((Number) v).doubleValue();
+        }
+        try {
+            return Double.parseDouble(String.valueOf(v).trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(where + "." + key + " 必须是数字，收到: " + v);
+        }
+    }
+
     private static long longVal(Map<String, Object> m, String key, long fallback, String where) {
         Object v = m.get(key);
         if (v == null) {

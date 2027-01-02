@@ -11,20 +11,34 @@ import com.zifang.z.observer.core.model.LogEvent;
  */
 public final class ProcessingSink implements FileLogInput.Sink {
 
+    private final String inputId;
     private final ProcessorChain chain;
     private final BeatStats stats;
     private final FileLogInput.Sink downstream;
 
     public ProcessingSink(ProcessorChain chain, BeatStats stats, FileLogInput.Sink downstream) {
+        this(null, chain, stats, downstream);
+    }
+
+    public ProcessingSink(String inputId, ProcessorChain chain, BeatStats stats,
+                          FileLogInput.Sink downstream) {
+        this.inputId = inputId;
         this.chain = chain == null ? ProcessorChain.EMPTY : chain;
         this.stats = stats;
         this.downstream = downstream;
     }
 
+    private QueuedEvent tagged(QueuedEvent q) {
+        if (inputId == null || inputId.equals(q.inputId)) {
+            return q;
+        }
+        return new QueuedEvent(q.event, q.checkpoint, q.dropped, inputId);
+    }
+
     @Override
     public void accept(QueuedEvent queued) throws InterruptedException {
         if (queued.dropped) {
-            downstream.accept(queued);
+            downstream.accept(tagged(queued));
             return;
         }
         LogEvent out = chain.isEmpty() ? queued.event : chain.apply(queued.event, stats);
@@ -33,13 +47,13 @@ public final class ProcessingSink implements FileLogInput.Sink {
             if (queued.checkpoint == null) {
                 return;
             }
-            downstream.accept(new QueuedEvent(queued.event, queued.checkpoint, true));
+            downstream.accept(new QueuedEvent(queued.event, queued.checkpoint, true, inputId));
             return;
         }
         if (out == queued.event) {
-            downstream.accept(queued);
+            downstream.accept(tagged(queued));
         } else {
-            downstream.accept(new QueuedEvent(out, queued.checkpoint));
+            downstream.accept(new QueuedEvent(out, queued.checkpoint, false, inputId));
         }
     }
 }

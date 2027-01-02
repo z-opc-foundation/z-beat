@@ -127,6 +127,15 @@ public final class ProcessorFactory {
             case "add_host_metadata": {
                 return new HostMetadataProcessor();
             }
+            case "sample": {
+                double percent = Spec.doubleVal(m, "percent", 10.0, where);
+                String field = Spec.str(m, "field", "").trim();
+                try {
+                    return new SampleProcessor(percent, field);
+                } catch (IllegalArgumentException e) {
+                    throw new IllegalArgumentException(where + " 非法: " + e.getMessage(), e);
+                }
+            }
             case "json_decode": {
                 String field = Spec.str(m, "field", "message").trim();
                 if (field.isEmpty()) {
@@ -140,7 +149,7 @@ public final class ProcessorFactory {
             default:
                 throw new IllegalArgumentException(where + ".type 不支持: " + type
                         + "（支持 add_fields/remove_fields/rename_fields/replace/regex_extract/"
-                        + "include_lines/exclude_lines/drop_event/timestamp/level/add_host_metadata/json_decode）");
+                        + "include_lines/exclude_lines/drop_event/timestamp/level/add_host_metadata/json_decode/sample）");
         }
     }
 }
