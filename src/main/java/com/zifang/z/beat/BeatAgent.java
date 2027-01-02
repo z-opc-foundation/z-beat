@@ -18,6 +18,7 @@ import com.zifang.z.beat.pipeline.OutputWorker;
 import com.zifang.z.beat.pipeline.Spool;
 import com.zifang.z.beat.processor.ProcessorChain;
 import com.zifang.z.beat.registry.FileRegistry;
+import com.zifang.z.beat.status.StatsHistory;
 import com.zifang.z.beat.status.StatusHttpServer;
 
 import javax.net.ssl.SSLContext;
@@ -53,6 +54,8 @@ public final class BeatAgent {
     private final EventPipeline pipeline;
     private final List<LogSource> inputs = new ArrayList<>();
     private final StatusHttpServer statusServer;
+    private final StatsHistory statsHistory = new StatsHistory(stats, 300);
+    private ScheduledExecutorService historyScheduler;
     private ScheduledExecutorService heartbeatScheduler;
     private ScheduledExecutorService configScheduler;
     private final AtomicBoolean started = new AtomicBoolean(false);
@@ -88,7 +91,7 @@ public final class BeatAgent {
         buildInputs(config);
         this.statusServer = config.http.enabled
                 ? new StatusHttpServer(config.http.host, config.http.port, config.instanceId, stats,
-                this::reloadNow, this::configSummary)
+                this::reloadNow, this::configSummary, statsHistory::points)
                 : null;
     }
 
@@ -113,6 +116,7 @@ public final class BeatAgent {
     private List<LogSource> createInputs(BeatConfig cfg) {
         List<LogSource> list = new ArrayList<>();
         for (BeatConfig.LogInput in : cfg.inputs) {
+            stats.registerInput(in.id, in.type, inputTarget(in));
             ProcessorChain chain = new ProcessorChain(in.processors);
             ProcessingSink sink = new ProcessingSink(in.id, chain, stats, pipeline::accept);
             switch (in.type) {
@@ -132,6 +136,25 @@ public final class BeatAgent {
             }
         }
         return list;
+    }
+
+    private static String inputTarget(BeatConfig.LogInput in) {
+        switch (in.type) {
+            case "log":
+                return String.join(", ", in.paths);
+            case "syslog":
+                return in.protocol + "://" + in.host + ":" + in.port;
+            case "http":
+                String scheme = in.tls != null && in.tls.enabled ? "https://" : "http://";
+                return scheme + in.host + ":" + in.port + in.httpPath;
+            case "journald":
+            case "exec":
+            default:
+                if (in.command == null || in.command.isEmpty()) {
+                    return in.type;
+                }
+                return String.join(" ", in.command);
+        }
     }
 
     private void buildInputs(BeatConfig cfg) {
@@ -159,6 +182,12 @@ public final class BeatAgent {
             heartbeatScheduler.scheduleAtFixedRate(() -> heartbeat(worker), 0L,
                     worker.output().heartbeatIntervalMs, TimeUnit.MILLISECONDS);
         }
+        historyScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "z-beat-history");
+            t.setDaemon(true);
+            return t;
+        });
+        historyScheduler.scheduleAtFixedRate(statsHistory::record, 0L, 2000L, TimeUnit.MILLISECONDS);
         if (config.remoteConfig.enabled()) {
             configScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
                 Thread t = new Thread(r, "z-beat-config");
@@ -189,6 +218,10 @@ public final class BeatAgent {
         if (heartbeatScheduler != null) {
             heartbeatScheduler.shutdownNow();
             heartbeatScheduler = null;
+        }
+        if (historyScheduler != null) {
+            historyScheduler.shutdownNow();
+            historyScheduler = null;
         }
         if (statusServer != null) {
             statusServer.stop();

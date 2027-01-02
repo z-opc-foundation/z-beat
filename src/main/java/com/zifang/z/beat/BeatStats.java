@@ -2,6 +2,7 @@ package com.zifang.z.beat;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -24,6 +25,7 @@ public final class BeatStats {
     private final AtomicLong processorErrors = new AtomicLong();
 
     private final ConcurrentHashMap<String, OutputCounters> outputs = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, InputCounters> inputs = new ConcurrentHashMap<>();
 
     private volatile String lastError = "";
 
@@ -38,6 +40,34 @@ public final class BeatStats {
 
     public Map<String, OutputCounters> outputs() {
         return outputs;
+    }
+
+    /** 取（必要时创建）某个输入的计数器。 */
+    public InputCounters input(String inputId) {
+        return inputs.computeIfAbsent(inputId, InputCounters::new);
+    }
+
+    /** 注册输入静态信息（类型与目标），供状态口与前端观测展示。 */
+    public void registerInput(String inputId, String type, String target) {
+        InputCounters c = input(inputId);
+        if (type != null && !type.isEmpty()) {
+            c.type = type;
+        }
+        if (target != null) {
+            c.target = target;
+        }
+    }
+
+    public Map<String, InputCounters> inputs() {
+        return inputs;
+    }
+
+    private Map<String, Object> inputSnapshots() {
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (Map.Entry<String, InputCounters> e : new TreeMap<>(inputs).entrySet()) {
+            out.put(e.getKey(), e.getValue().snapshot());
+        }
+        return out;
     }
 
     // ------------------------------------------------------------ 全局计数
@@ -218,11 +248,63 @@ public final class BeatStats {
         m.put("lastError", lastError());
         m.put("healthy", healthy());
         Map<String, Object> out = new LinkedHashMap<>();
-        for (Map.Entry<String, OutputCounters> e : outputs.entrySet()) {
+        for (Map.Entry<String, OutputCounters> e : new TreeMap<>(outputs).entrySet()) {
             out.put(e.getKey(), e.getValue().snapshot());
         }
         m.put("outputs", out);
+        m.put("inputs", inputSnapshots());
         return m;
+    }
+
+    /** 单个输入的计数（接收/被处理器丢弃/最近事件时间）。 */
+    public static final class InputCounters {
+        public final String id;
+        volatile String type = "";
+        volatile String target = "";
+        final AtomicLong received = new AtomicLong();
+        final AtomicLong dropped = new AtomicLong();
+        volatile long lastEventAtMillis = 0L;
+
+        InputCounters(String id) {
+            this.id = id;
+        }
+
+        public void recordReceived() {
+            received.incrementAndGet();
+            lastEventAtMillis = System.currentTimeMillis();
+        }
+
+        public void recordDropped() {
+            dropped.incrementAndGet();
+            lastEventAtMillis = System.currentTimeMillis();
+        }
+
+        public long received() {
+            return received.get();
+        }
+
+        public long dropped() {
+            return dropped.get();
+        }
+
+        public String type() {
+            return type;
+        }
+
+        public String target() {
+            return target;
+        }
+
+        public Map<String, Object> snapshot() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", id);
+            m.put("type", type);
+            m.put("target", target);
+            m.put("received", received.get());
+            m.put("dropped", dropped.get());
+            m.put("lastEventAtMillis", lastEventAtMillis);
+            return m;
+        }
     }
 
     /** 单个输出的计数（每个输出一条独立队列/线程/盘存，统计互不干扰）。 */

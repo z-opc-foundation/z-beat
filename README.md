@@ -9,7 +9,7 @@ HTTP / z-search `_bulk` / 本地 NDJSON 文件），支持磁盘 spool 缓冲、
 | 项 | 值 |
 |---|---|
 | 父项目 | `io.github.yuku123:z-boot-parent:1.2.6` |
-| 本仓坐标 | `io.github.yuku123:z-beat:3.1.0` |
+| 本仓坐标 | `io.github.yuku123:z-beat:3.2.0` |
 | 产物 | 可执行 fat jar `target/z-beat.jar`（`java -jar target/z-beat.jar -c z-beat.json`） |
 | 依赖 | `z-observer-core`（帧协议/鉴权/日志模型）、`z-util-parser-json`；无 Spring、无 Netty |
 
@@ -64,11 +64,26 @@ HTTP / z-search `_bulk` / 本地 NDJSON 文件），支持磁盘 spool 缓冲、
   - `remoteConfig.url` 定期拉取远端配置 JSON，成功后更新本地缓存；拉取失败回退最近一次
     落盘的 last-good 缓存。
 - **可观测**：本地 HTTP 状态口（默认 `127.0.0.1:5066`）提供
-  - `GET /`：版本与端点索引；`GET /stats`：全局计数 + 每输出明细；
+  - `GET /`：版本与端点索引；`GET /stats`：全局计数 + 每输出明细 + **每输入明细**
+    （`inputs.<id>`：类型、目标、已接收、被丢弃、最近事件时间）；
   - `GET /health`：`up` / `degraded`（任一输出连续失败即 degraded）+ 每输出健康明细（HTTP 仍 200）；
-  - `GET /metrics`：Prometheus 文本格式（0.0.4）指标（事件读取/处理丢弃/各输出发送/失败/队列深度/spool 积压/健康等）；
+  - `GET /metrics`：Prometheus 文本格式（0.0.4）指标（事件读取/处理丢弃/各输入接收与丢弃/
+    各输出发送/失败/队列深度/spool 积压/健康等，带 `input` / `output` 标签）；
   - `GET /config`：脱敏运行配置摘要（不含令牌值）；
   - `POST /reload`：热重载输入。
+- **前端观测台（3.2.0，`GET /ui`）**：状态口内置的自包含单页运维台（HTML/CSS/JS 全内嵌，
+  **零外部 CDN/字体/图片依赖**，离线内网可用），默认每 2 秒轮询刷新：
+  - 顶部：健康徽标（UP / DEGRADED / 离线）、实例 ID、版本、运行时长、最后刷新时间；
+  - 8 个 KPI 卡片：已读取/已投递、队列积压与容量、盘存待回放、处理器丢弃、路由过滤、
+    处理异常（处理器异常/JSON 失败/心跳失败）、活跃文件；
+  - 吞吐曲线：读取/投递速率折线图（Canvas 手绘，含悬浮 tooltip 与网格），
+    由后端 `/history` 历史时间线预热——每 2 秒采样、环形保留 300 点（约 10 分钟），
+    打开页面即带历史趋势；
+  - 输出通道卡片：健康状态、目标、已投递/批次/失败/重试/过滤/丢弃/连续失败/心跳失败、
+    队列与盘存进度条、最近发送/错误时间、最近错误文本、单通道吞吐 sparkline；
+  - 输入源表格：类型、目标、处理器数、已接收、被丢弃、最近事件时间；
+  - 运维操作：`热重载` 按钮（`POST /reload` 并 toast 展示结果）、`配置` 弹窗（查看/复制 `/config`）、
+    暂停/立即刷新、`/metrics` 与 `/stats` 直达链接。
 
 ## 配置
 
@@ -205,6 +220,9 @@ curl -X POST http://127.0.0.1:5066/reload
 curl http://127.0.0.1:5066/health
 curl http://127.0.0.1:5066/metrics
 curl http://127.0.0.1:5066/config
+curl http://127.0.0.1:5066/history
+# 浏览器打开前端观测台（自包含单页，默认每 2s 自动刷新）
+#   http://127.0.0.1:5066/ui
 ```
 
 `deploy/z-beat.service` 是 systemd 单元样例（从 `/etc/z-beat/z-beat.env` 注入

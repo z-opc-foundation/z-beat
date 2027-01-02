@@ -92,7 +92,7 @@ class ObservabilityTest {
             assertTrue(config.contains("\"processors\":0"), config);
 
             String info = get(port, "/");
-            assertTrue(info.contains("\"version\":\"3.1.0\""), info);
+            assertTrue(info.contains("\"version\":\"3.2.0\""), info);
             assertTrue(info.contains("/metrics"), info);
         } finally {
             agent.stop();

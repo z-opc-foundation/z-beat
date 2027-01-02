@@ -41,9 +41,15 @@ public final class ProcessingSink implements FileLogInput.Sink {
             downstream.accept(tagged(queued));
             return;
         }
+        if (inputId != null) {
+            stats.input(inputId).recordReceived();
+        }
         LogEvent out = chain.isEmpty() ? queued.event : chain.apply(queued.event, stats);
         if (out == null) {
             stats.addProcessorDropped();
+            if (inputId != null) {
+                stats.input(inputId).recordDropped();
+            }
             if (queued.checkpoint == null) {
                 return;
             }

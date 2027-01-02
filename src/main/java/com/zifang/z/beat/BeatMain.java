@@ -9,7 +9,7 @@ import java.util.concurrent.CountDownLatch;
 /** z-beat 入口：-c 指定配置，-t 只校验配置，-v 输出版本。 */
 public final class BeatMain {
 
-    public static final String VERSION = "3.1.0";
+    public static final String VERSION = "3.2.0";
 
     public static void main(String[] args) {
         String configPath = System.getenv("Z_BEAT_CONFIG");

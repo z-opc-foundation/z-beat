@@ -7,10 +7,12 @@ import com.zifang.z.beat.BeatMain;
 import com.zifang.z.beat.BeatStats;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -26,6 +28,8 @@ import java.util.function.Supplier;
  *   <li>GET /health 存活与输出健康（up / degraded）</li>
  *   <li>GET /metrics Prometheus 文本格式指标</li>
  *   <li>GET /config 脱敏后的生效配置摘要</li>
+ *   <li>GET /ui 自包含前端观测台（实时仪表盘，无外部资源依赖）</li>
+ *   <li>GET /history 吞吐/积压历史时间线（供观测台绘图）</li>
  *   <li>POST /reload 触发本地配置热重载</li>
  * </ul>
  * 只绑本机回环，默认不对外暴露。
@@ -38,27 +42,50 @@ public final class StatusHttpServer {
     private final BeatStats stats;
     private final Supplier<Map<String, Object>> reloadHandler;
     private final Supplier<Map<String, Object>> configHandler;
+    private final Supplier<List<Map<String, Object>>> historyHandler;
+    private static final String DASHBOARD_HTML = loadDashboard();
     private HttpServer server;
     private ExecutorService executor;
 
     public StatusHttpServer(String host, int port, String instanceId, BeatStats stats) {
-        this(host, port, instanceId, stats, null, null);
+        this(host, port, instanceId, stats, null, null, null);
     }
 
     public StatusHttpServer(String host, int port, String instanceId, BeatStats stats,
                             Supplier<Map<String, Object>> reloadHandler) {
-        this(host, port, instanceId, stats, reloadHandler, null);
+        this(host, port, instanceId, stats, reloadHandler, null, null);
     }
 
     public StatusHttpServer(String host, int port, String instanceId, BeatStats stats,
                             Supplier<Map<String, Object>> reloadHandler,
                             Supplier<Map<String, Object>> configHandler) {
+        this(host, port, instanceId, stats, reloadHandler, configHandler, null);
+    }
+
+    public StatusHttpServer(String host, int port, String instanceId, BeatStats stats,
+                            Supplier<Map<String, Object>> reloadHandler,
+                            Supplier<Map<String, Object>> configHandler,
+                            Supplier<List<Map<String, Object>>> historyHandler) {
         this.host = host == null || host.trim().isEmpty() ? "127.0.0.1" : host.trim();
         this.port = port;
         this.instanceId = instanceId;
         this.stats = stats;
         this.reloadHandler = reloadHandler;
         this.configHandler = configHandler;
+        this.historyHandler = historyHandler;
+    }
+
+    private static String loadDashboard() {
+        try (InputStream in = StatusHttpServer.class.getResourceAsStream("dashboard.html")) {
+            if (in == null) {
+                return "<!doctype html><meta charset=\"utf-8\"><h1>z-beat dashboard</h1>"
+                        + "<p>dashboard.html 资源缺失</p>";
+            }
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return "<!doctype html><meta charset=\"utf-8\"><h1>z-beat dashboard</h1>"
+                    + "<p>dashboard 读取失败: " + e.getMessage() + "</p>";
+        }
     }
 
     public void start() throws IOException {
@@ -125,12 +152,26 @@ public final class StatusHttpServer {
                 info.put("healthEndpoint", "/health");
                 info.put("metricsEndpoint", "/metrics");
                 info.put("configEndpoint", "/config");
+                info.put("dashboardEndpoint", "/ui");
+                info.put("historyEndpoint", "/history");
                 if (reloadHandler != null) {
                     info.put("reloadEndpoint", "POST /reload");
                 }
                 respond(exchange, 200, info);
+            } else if ("/ui".equals(path) || "/ui/".equals(path)) {
+                respondHtml(exchange, 200, DASHBOARD_HTML);
+            } else if ("/favicon.ico".equals(path)) {
+                exchange.sendResponseHeaders(204, -1);
+            } else if ("/history".equals(path)) {
+                Map<String, Object> body = new LinkedHashMap<>();
+                body.put("intervalMs", 2000);
+                body.put("points", historyHandler == null ? List.of() : historyHandler.get());
+                respond(exchange, 200, body);
             } else if ("/stats".equals(path)) {
-                respond(exchange, 200, stats.snapshot());
+                Map<String, Object> snapshot = stats.snapshot();
+                snapshot.put("version", BeatMain.VERSION);
+                snapshot.put("instanceId", instanceId);
+                respond(exchange, 200, snapshot);
             } else if ("/health".equals(path) || "/healthz".equals(path)) {
                 boolean healthy = stats.healthy();
                 Map<String, Object> health = new LinkedHashMap<>();
@@ -197,6 +238,20 @@ public final class StatusHttpServer {
         sb.append("# HELP z_beat_processor_errors_total 处理器运行异常总数\n");
         sb.append("# TYPE z_beat_processor_errors_total counter\n");
         sb.append("z_beat_processor_errors_total ").append(stats.processorErrors()).append('\n');
+
+        sb.append("# HELP z_beat_input_events_received_total 各输入接收的事件数\n");
+        sb.append("# TYPE z_beat_input_events_received_total counter\n");
+        for (Map.Entry<String, BeatStats.InputCounters> e : stats.inputs().entrySet()) {
+            sb.append("z_beat_input_events_received_total{input=\"").append(label(e.getKey())).append("\"} ")
+                    .append(e.getValue().received()).append('\n');
+        }
+
+        sb.append("# HELP z_beat_input_events_dropped_total 各输入被处理器丢弃的事件数\n");
+        sb.append("# TYPE z_beat_input_events_dropped_total counter\n");
+        for (Map.Entry<String, BeatStats.InputCounters> e : stats.inputs().entrySet()) {
+            sb.append("z_beat_input_events_dropped_total{input=\"").append(label(e.getKey())).append("\"} ")
+                    .append(e.getValue().dropped()).append('\n');
+        }
 
         sb.append("# HELP z_beat_output_events_sent_total 各输出成功投递的事件数\n");
         sb.append("# TYPE z_beat_output_events_sent_total counter\n");
@@ -299,6 +354,16 @@ public final class StatusHttpServer {
     private static void respond(HttpExchange exchange, int status, Object body) throws IOException {
         byte[] bytes = JsonUtil.toJson(body).getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+        exchange.sendResponseHeaders(status, bytes.length);
+        try (OutputStream os = exchange.getResponseBody()) {
+            os.write(bytes);
+        }
+    }
+
+    private static void respondHtml(HttpExchange exchange, int status, String html) throws IOException {
+        byte[] bytes = html.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
+        exchange.getResponseHeaders().set("Cache-Control", "no-cache");
         exchange.sendResponseHeaders(status, bytes.length);
         try (OutputStream os = exchange.getResponseBody()) {
             os.write(bytes);

@@ -1,10 +1,10 @@
 # 00 · 总体设计
 
-> 口径截至 2027-01-02 `main`（3.1.0）。README 的「能力 / 配置 / 语义边界」是逐条细节的权威位置，本文只讲**架构切分与不变式**。
+> 口径截至 2027-01-02 `main`（3.2.0）。README 的「能力 / 配置 / 语义边界」是逐条细节的权威位置，本文只讲**架构切分与不变式**。
 
 ## 1. 这仓解决什么问题
 
-服务器侧的轻量日志采集代理（Beats 等价物）：常驻进程，多输入持续采集日志，经可配置处理器链后按输出独立可靠发送到一个或多个输出端，支持磁盘 spool 缓冲、热重载与远端配置拉取。坐标 `io.github.yuku123:z-beat:3.1.0`，父项目 `z-boot-parent:1.2.6`，产物可执行 fat jar。
+服务器侧的轻量日志采集代理（Beats 等价物）：常驻进程，多输入持续采集日志，经可配置处理器链后按输出独立可靠发送到一个或多个输出端，支持磁盘 spool 缓冲、热重载与远端配置拉取。坐标 `io.github.yuku123:z-beat:3.2.0`，父项目 `z-boot-parent:1.2.6`，产物可执行 fat jar。
 
 ## 2. 模块与数据流
 
@@ -34,8 +34,12 @@ inputs（log / syslog / journald / exec / http）
 - **配置**：`${VAR}` / `${VAR:-default}` 环境变量展开，密钥只从环境变量/文件读取；加载期严格校验。
 - **热重载**：`POST /reload` 或 SIGHUP 仅允许变更 `inputs`；运行期指纹（instanceId/outputs/registry/spool/queue/http）
   变化拒绝并保持旧配置；远端配置拉取失败回退 last-good 缓存。
-- **观测**：本地 HTTP 状态口（默认 `127.0.0.1:5066`）`GET /`、`/stats`（全局 + 每输出明细）、
-  `/health`（up/degraded + 每输出健康）、`/metrics`（Prometheus 文本 0.0.4）、`/config`（脱敏摘要）、`POST /reload`。
+- **观测**：本地 HTTP 状态口（默认 `127.0.0.1:5066`）`GET /`、`/stats`（全局 + 每输出 + 每输入明细）、
+  `/health`（up/degraded + 每输出健康）、`/metrics`（Prometheus 文本 0.0.4，含 `input`/`output` 维度）、
+  `/config`（脱敏摘要）、`/history`（每 2s 采样的环形时间线，300 点）、`POST /reload`；
+  内置前端观测台 `GET /ui`：`StatusHttpServer` 直接吐出自包含 `dashboard.html`（全部 CSS/JS 内嵌，
+  不依赖外部资源），前端定时轮询 `/stats`、`/health`、`/history` 渲染 KPI、吞吐曲线、输出通道卡片与输入源表格，
+  并提供热重载与配置查看入口；观测层只读，不参与采集主链路。
 
 ## 3. 不变式
 

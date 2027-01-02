@@ -1,0 +1,1110 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>z-beat 观测台</title>
+<style>
+  :root {
+    --bg: #0a0f1c;
+    --bg-2: #0e1526;
+    --panel: rgba(18, 27, 46, 0.86);
+    --panel-2: rgba(25, 37, 62, 0.72);
+    --line: rgba(125, 156, 208, 0.16);
+    --line-strong: rgba(125, 156, 208, 0.3);
+    --text: #e6edf9;
+    --muted: #8a9ab8;
+    --dim: #5c6c8a;
+    --blue: #5ea1ff;
+    --cyan: #3dd6f5;
+    --green: #34d399;
+    --amber: #fbbf24;
+    --red: #f87171;
+    --purple: #a78bfa;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    min-height: 100vh;
+    background:
+      radial-gradient(1200px 500px at 12% -10%, rgba(57, 113, 214, 0.22), transparent 60%),
+      radial-gradient(900px 420px at 92% 0%, rgba(56, 189, 248, 0.12), transparent 55%),
+      linear-gradient(180deg, #0a0f1c 0%, #0b1220 100%);
+    color: var(--text);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--blue); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .mono { font-family: var(--mono); }
+
+  .topbar {
+    position: sticky; top: 0; z-index: 20;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px;
+    padding: 14px 24px;
+    background: rgba(9, 14, 26, 0.86);
+    backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--line);
+  }
+  .brand { display: flex; align-items: center; gap: 12px; min-width: 240px; }
+  .logo {
+    width: 38px; height: 38px; border-radius: 11px;
+    background: linear-gradient(145deg, #1d4ed8, #0ea5e9);
+    display: grid; place-items: center;
+    box-shadow: 0 6px 18px rgba(37, 99, 235, 0.38);
+  }
+  .logo svg { display: block; }
+  .title { font-size: 17px; font-weight: 700; letter-spacing: 0.3px; display: flex; align-items: center; gap: 8px; }
+  .title .tag {
+    font-size: 10px; font-weight: 600; letter-spacing: 1.2px;
+    color: #9ecbff; background: rgba(94, 161, 255, 0.14);
+    border: 1px solid rgba(94, 161, 255, 0.28);
+    padding: 1px 6px; border-radius: 999px;
+  }
+  .subtitle { font-size: 12px; color: var(--muted); margin-top: 1px; }
+  .meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 999px; font-size: 12px;
+    background: rgba(30, 44, 72, 0.65); border: 1px solid var(--line);
+    color: var(--text); white-space: nowrap;
+  }
+  .pill.muted { color: var(--muted); }
+  .pill b { color: var(--text); font-weight: 600; }
+  .pill.ok { border-color: rgba(52, 211, 153, 0.45); background: rgba(16, 185, 129, 0.12); color: #9ff0cf; }
+  .pill.warn { border-color: rgba(251, 191, 36, 0.45); background: rgba(245, 158, 11, 0.12); color: #fde68a; }
+  .pill.err { border-color: rgba(248, 113, 113, 0.45); background: rgba(239, 68, 68, 0.14); color: #fecaca; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; flex: 0 0 auto; }
+  .dot.ok { background: var(--green); box-shadow: 0 0 0 4px rgba(52, 211, 153, 0.14); }
+  .dot.err { background: var(--red); box-shadow: 0 0 0 4px rgba(248, 113, 113, 0.14); }
+  .dot.warn { background: var(--amber); box-shadow: 0 0 0 4px rgba(251, 191, 36, 0.14); }
+  .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .btn {
+    appearance: none; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 6px 12px; border-radius: 8px; font-size: 12px; font-weight: 600;
+    color: var(--text); background: rgba(35, 52, 86, 0.72);
+    border: 1px solid var(--line-strong); transition: all .15s ease;
+  }
+  .btn:hover { background: rgba(48, 70, 112, 0.9); border-color: rgba(125, 156, 208, 0.5); }
+  .btn:disabled { opacity: 0.55; cursor: default; }
+  .btn.accent { background: linear-gradient(145deg, #2563eb, #0ea5e9); border-color: transparent; color: #fff; }
+  .btn.accent:hover { filter: brightness(1.08); }
+  .btn.ghost { background: transparent; color: var(--muted); }
+  .btn.ghost:hover { color: var(--text); }
+
+  main { max-width: 1440px; margin: 0 auto; padding: 20px 24px 40px; display: flex; flex-direction: column; gap: 16px; }
+
+  .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .kpi {
+    position: relative; overflow: hidden;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+    padding: 14px 16px 13px;
+  }
+  .kpi::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--blue); opacity: 0.85; }
+  .kpi.c2::before { background: var(--green); }
+  .kpi.c3::before { background: var(--cyan); }
+  .kpi.c4::before { background: var(--amber); }
+  .kpi.c5::before { background: var(--purple); }
+  .kpi.c6::before { background: #f472b6; }
+  .kpi.c7::before { background: var(--red); }
+  .kpi.c8::before { background: #38bdf8; }
+  .kpi-label { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--muted); }
+  .kpi-tag { font-size: 10px; font-family: var(--mono); color: var(--dim); letter-spacing: 0.6px; }
+  .kpi-value { margin-top: 6px; font-size: 26px; font-weight: 700; letter-spacing: 0.2px; font-variant-numeric: tabular-nums; font-family: var(--mono); }
+  .kpi-sub { margin-top: 4px; font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .panel {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 16px;
+    padding: 16px 18px;
+  }
+  .panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+  .panel-head h2 { margin: 0; font-size: 14px; font-weight: 700; letter-spacing: 0.4px; }
+  .hint { font-size: 12px; color: var(--muted); }
+  .legend { display: flex; align-items: center; gap: 14px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+  .legend .item { display: inline-flex; align-items: center; gap: 6px; }
+  .legend .swatch { width: 14px; height: 3px; border-radius: 2px; display: inline-block; }
+  .legend b { color: var(--text); font-family: var(--mono); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+  .chart-wrap { position: relative; height: 240px; }
+  #rateChart { width: 100%; height: 100%; display: block; }
+  .chart-tip {
+    position: absolute; pointer-events: none; display: none;
+    background: rgba(8, 13, 24, 0.94); border: 1px solid var(--line-strong);
+    border-radius: 8px; padding: 8px 10px; font-size: 12px; line-height: 1.55;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); white-space: nowrap; z-index: 5;
+  }
+  .chart-tip .t { color: var(--muted); font-family: var(--mono); font-size: 11px; margin-bottom: 2px; }
+  .chart-tip .r { color: #8ab8ff; }
+  .chart-tip .s { color: #7ee8c8; }
+  .empty { color: var(--dim); font-size: 13px; padding: 20px 4px; }
+
+  .outputs { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 12px; }
+  .out-card {
+    background: var(--panel-2); border: 1px solid var(--line); border-radius: 14px;
+    padding: 14px 14px 10px; display: flex; flex-direction: column; gap: 9px;
+  }
+  .out-card.bad { border-color: rgba(248, 113, 113, 0.45); box-shadow: inset 0 0 0 1px rgba(248, 113, 113, 0.08); }
+  .out-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .out-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .out-title b { font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge {
+    font-size: 10px; font-family: var(--mono); letter-spacing: 0.3px;
+    padding: 1px 6px; border-radius: 6px;
+    background: rgba(94, 161, 255, 0.12); border: 1px solid rgba(94, 161, 255, 0.25); color: #9ecbff;
+    white-space: nowrap;
+  }
+  .out-health { font-size: 11.5px; color: var(--green); font-weight: 600; white-space: nowrap; }
+  .out-card.bad .out-health { color: var(--red); }
+  .out-target { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .out-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 6px; }
+  .ostat { background: rgba(10, 16, 30, 0.5); border: 1px solid rgba(125, 156, 208, 0.1); border-radius: 8px; padding: 6px 8px; min-width: 0; }
+  .ostat .l { font-size: 10.5px; color: var(--dim); }
+  .ostat .v { font-size: 14px; font-weight: 600; font-family: var(--mono); font-variant-numeric: tabular-nums; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; }
+  .ostat .v.warn { color: var(--amber); }
+  .ostat .v.err { color: var(--red); }
+  .bar-row { display: grid; grid-template-columns: 34px 1fr 78px; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); }
+  .bar-row .mono { text-align: right; font-variant-numeric: tabular-nums; }
+  .bar { height: 6px; border-radius: 999px; background: rgba(125, 156, 208, 0.14); overflow: hidden; }
+  .bar i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #38bdf8, #5ea1ff); transition: width .3s ease; }
+  .bar.spool i { background: linear-gradient(90deg, #f59e0b, #fbbf24); }
+  .out-foot { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--dim); flex-wrap: wrap; }
+  .out-err {
+    font-size: 11px; color: #fca5a5; background: rgba(239, 68, 68, 0.09);
+    border: 1px solid rgba(239, 68, 68, 0.22); border-radius: 7px;
+    padding: 5px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .spark { width: 100%; height: 36px; display: block; }
+
+  .table-wrap { overflow-x: auto; }
+  .tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .tbl th {
+    text-align: left; font-weight: 600; color: var(--muted); font-size: 11.5px;
+    padding: 8px 10px; border-bottom: 1px solid var(--line-strong); white-space: nowrap;
+  }
+  .tbl td { padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  .tbl tr:last-child td { border-bottom: none; }
+  .tbl tr:hover td { background: rgba(94, 161, 255, 0.045); }
+  .tbl .num { font-family: var(--mono); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+  .tbl td.target { color: var(--muted); font-size: 12px; max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tbl .idcell { font-weight: 600; }
+
+  footer { color: var(--dim); font-size: 12px; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 4px 2px; }
+
+  .modal {
+    position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;
+    background: rgba(4, 8, 16, 0.68); backdrop-filter: blur(4px); padding: 24px;
+  }
+  .modal.hidden { display: none; }
+  .modal-box {
+    width: min(860px, 100%); max-height: 84vh; display: flex; flex-direction: column;
+    background: #0d1526; border: 1px solid var(--line-strong); border-radius: 16px;
+    box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55); overflow: hidden;
+  }
+  .modal-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+  .modal-head h3 { margin: 0; font-size: 14px; }
+  .modal-body { padding: 14px 18px 18px; overflow: auto; }
+  .modal-body pre {
+    margin: 0; padding: 14px; border-radius: 10px; background: rgba(6, 10, 20, 0.8);
+    border: 1px solid var(--line); font-family: var(--mono); font-size: 12px; line-height: 1.6;
+    color: #cfe0ff; overflow: auto; white-space: pre;
+  }
+  .modal-actions { display: flex; gap: 8px; }
+
+  .toasts { position: fixed; right: 20px; bottom: 20px; z-index: 60; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }
+  .toast {
+    padding: 10px 14px; border-radius: 10px; font-size: 12.5px; max-width: 420px;
+    background: rgba(13, 21, 38, 0.96); border: 1px solid var(--line-strong);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45); animation: toastIn .18s ease;
+  }
+  .toast.ok { border-color: rgba(52, 211, 153, 0.5); color: #a7f3d0; }
+  .toast.err { border-color: rgba(248, 113, 113, 0.55); color: #fecaca; }
+  @keyframes toastIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+
+  @media (max-width: 1020px) {
+    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 620px) {
+    main { padding: 14px 12px 30px; }
+    .topbar { padding: 12px 12px; }
+    .kpis { grid-template-columns: 1fr; }
+    .kpi-value { font-size: 22px; }
+    .out-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .chart-wrap { height: 200px; }
+  }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="logo" aria-hidden="true">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+        <path d="M3 13h4l2.5-7 4 13 2.5-6H21" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    </div>
+    <div>
+      <div class="title">z-beat <span class="tag">OBSERVABILITY</span></div>
+      <div class="subtitle">日志采集代理 · 实时观测台</div>
+    </div>
+  </div>
+  <div class="meta">
+    <span class="pill" id="healthPill"><span class="dot" id="healthDot"></span><span id="healthText">连接中…</span></span>
+    <span class="pill muted">实例 <b id="instanceId">-</b></span>
+    <span class="pill muted">v<span id="version">-</span></span>
+    <span class="pill muted">运行 <b id="uptime">-</b></span>
+    <span class="pill muted">更新 <b id="lastUpdate">-</b></span>
+    <div class="actions">
+      <button id="pauseBtn" class="btn" type="button">暂停刷新</button>
+      <button id="refreshBtn" class="btn" type="button">立即刷新</button>
+      <button id="reloadBtn" class="btn accent" type="button">热重载</button>
+      <button id="configBtn" class="btn" type="button">配置</button>
+      <a class="btn ghost" href="/metrics" target="_blank" rel="noopener">Metrics</a>
+      <a class="btn ghost" href="/stats" target="_blank" rel="noopener">JSON</a>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="kpis" aria-label="核心指标">
+    <div class="kpi">
+      <div class="kpi-label"><span>已读取事件</span><span class="kpi-tag">READ</span></div>
+      <div class="kpi-value" id="kRead">-</div>
+      <div class="kpi-sub" id="kReadSub">-</div>
+    </div>
+    <div class="kpi c2">
+      <div class="kpi-label"><span>已投递事件</span><span class="kpi-tag">SENT</span></div>
+      <div class="kpi-value" id="kSent">-</div>
+      <div class="kpi-sub" id="kSentSub">-</div>
+    </div>
+    <div class="kpi c3">
+      <div class="kpi-label"><span>队列积压</span><span class="kpi-tag">QUEUE</span></div>
+      <div class="kpi-value" id="kQueue">-</div>
+      <div class="kpi-sub" id="kQueueSub">-</div>
+    </div>
+    <div class="kpi c4">
+      <div class="kpi-label"><span>盘存待回放</span><span class="kpi-tag">SPOOL</span></div>
+      <div class="kpi-value" id="kSpool">-</div>
+      <div class="kpi-sub" id="kSpoolSub">-</div>
+    </div>
+    <div class="kpi c5">
+      <div class="kpi-label"><span>处理器丢弃</span><span class="kpi-tag">DROP</span></div>
+      <div class="kpi-value" id="kProcDrop">-</div>
+      <div class="kpi-sub" id="kProcDropSub">-</div>
+    </div>
+    <div class="kpi c6">
+      <div class="kpi-label"><span>路由过滤</span><span class="kpi-tag">FILTER</span></div>
+      <div class="kpi-value" id="kFiltered">-</div>
+      <div class="kpi-sub" id="kFilteredSub">-</div>
+    </div>
+    <div class="kpi c7">
+      <div class="kpi-label"><span>处理异常</span><span class="kpi-tag">ERRORS</span></div>
+      <div class="kpi-value" id="kErrors">-</div>
+      <div class="kpi-sub" id="kErrorsSub">-</div>
+    </div>
+    <div class="kpi c8">
+      <div class="kpi-label"><span>活跃文件</span><span class="kpi-tag">FILES</span></div>
+      <div class="kpi-value" id="kFiles">-</div>
+      <div class="kpi-sub" id="kFilesSub">-</div>
+    </div>
+  </section>
+
+  <section class="panel" aria-label="吞吐速率">
+    <div class="panel-head">
+      <h2>吞吐速率</h2>
+      <div class="legend">
+        <span class="item"><span class="swatch" style="background:#5ea1ff"></span>读取 <b id="legendRead">0</b> /s</span>
+        <span class="item"><span class="swatch" style="background:#34d399"></span>投递 <b id="legendSent">0</b> /s</span>
+        <span class="item" style="color:var(--dim)" id="chartSpan">-</span>
+      </div>
+    </div>
+    <div class="chart-wrap">
+      <canvas id="rateChart"></canvas>
+      <div class="chart-tip" id="chartTip"></div>
+    </div>
+  </section>
+
+  <section class="panel" aria-label="输出通道">
+    <div class="panel-head">
+      <h2>输出通道</h2>
+      <span class="hint" id="outputsHint">-</span>
+    </div>
+    <div class="outputs" id="outputsGrid"></div>
+  </section>
+
+  <section class="panel" aria-label="输入源">
+    <div class="panel-head">
+      <h2>输入源</h2>
+      <span class="hint" id="inputsHint">-</span>
+    </div>
+    <div class="table-wrap">
+      <table class="tbl">
+        <thead>
+          <tr>
+            <th>输入 ID</th>
+            <th>类型</th>
+            <th>目标</th>
+            <th style="text-align:right">处理器</th>
+            <th style="text-align:right">已接收</th>
+            <th style="text-align:right">被丢弃</th>
+            <th style="text-align:right">最近事件</th>
+          </tr>
+        </thead>
+        <tbody id="inputsBody">
+          <tr><td colspan="7" class="empty">加载中…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer>
+    <span>z-beat status server · 自包含观测台，无外部资源依赖</span>
+    <span><a href="/health" target="_blank" rel="noopener">/health</a> · <a href="/history" target="_blank" rel="noopener">/history</a> · <a href="/config" target="_blank" rel="noopener">/config</a> · <a href="/" target="_blank" rel="noopener">/</a></span>
+  </footer>
+</main>
+
+<div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="生效配置">
+  <div class="modal-box">
+    <div class="modal-head">
+      <h3>生效配置摘要（脱敏）</h3>
+      <div class="modal-actions">
+        <button id="copyCfgBtn" class="btn" type="button">复制 JSON</button>
+        <button id="closeCfgBtn" class="btn" type="button">关闭</button>
+      </div>
+    </div>
+    <div class="modal-body">
+      <pre id="configJson">加载中…</pre>
+    </div>
+  </div>
+</div>
+
+<div id="toasts" class="toasts" aria-live="polite"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  var $ = function (id) { return document.getElementById(id); };
+  var MAX_POINTS = 300;
+  var POLL_MS = 2000;
+
+  var S = {
+    stats: null,
+    health: null,
+    config: null,
+    history: [],
+    paused: false,
+    loading: false,
+    lastLoad: 0,
+    hoverIdx: -1,
+    chartGeom: null,
+    historyFetchedAt: 0,
+    timers: []
+  };
+
+  function esc(v) {
+    return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+    });
+  }
+
+  function num(v) {
+    var n = Number(v);
+    return isFinite(n) ? n : 0;
+  }
+
+  function fmt(v) {
+    return Math.round(num(v)).toLocaleString('en-US');
+  }
+
+  function fmtRate(v) {
+    var n = num(v);
+    if (n >= 1000) return (n / 1000).toFixed(1) + 'k';
+    if (n >= 100) return n.toFixed(0);
+    if (n >= 10) return n.toFixed(1);
+    return n.toFixed(2);
+  }
+
+  function fmtBytes(v) {
+    var n = num(v);
+    if (n < 1024) return n + ' B';
+    var units = ['KB', 'MB', 'GB', 'TB'];
+    var i = -1;
+    do { n /= 1024; i++; } while (n >= 1024 && i < units.length - 1);
+    return n.toFixed(n >= 100 ? 0 : n >= 10 ? 1 : 2) + ' ' + units[i];
+  }
+
+  function fmtDur(ms) {
+    var s = Math.max(0, Math.floor(num(ms) / 1000));
+    var d = Math.floor(s / 86400); s -= d * 86400;
+    var h = Math.floor(s / 3600); s -= h * 3600;
+    var m = Math.floor(s / 60); s -= m * 60;
+    if (d > 0) return d + 'd ' + h + 'h';
+    if (h > 0) return h + 'h ' + m + 'm';
+    if (m > 0) return m + 'm ' + s + 's';
+    return s + 's';
+  }
+
+  function ago(ms) {
+    if (!ms) return '从未';
+    var s = Math.max(0, (Date.now() - num(ms)) / 1000);
+    if (s < 1) return '刚刚';
+    if (s < 60) return Math.floor(s) + 's 前';
+    if (s < 3600) return Math.floor(s / 60) + 'm 前';
+    if (s < 86400) return Math.floor(s / 3600) + 'h 前';
+    return Math.floor(s / 86400) + 'd 前';
+  }
+
+  function pct(a, b) {
+    if (!b) return '0%';
+    return (a / b * 100).toFixed(1) + '%';
+  }
+
+  function clock(ts) {
+    var d = new Date(ts);
+    function p(x) { return x < 10 ? '0' + x : '' + x; }
+    return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  }
+
+  function fetchJson(url, opts) {
+    return fetch(url, opts).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + url);
+      return r.json();
+    });
+  }
+
+  function toast(msg, kind) {
+    var el = document.createElement('div');
+    el.className = 'toast ' + (kind || '');
+    el.textContent = msg;
+    $('toasts').appendChild(el);
+    setTimeout(function () {
+      if (el.parentNode) el.parentNode.removeChild(el);
+    }, 4200);
+  }
+
+  function appendLivePoint(st, t) {
+    var p = {
+      t: t,
+      readEvents: num(st.readEvents),
+      sentEvents: num(st.sentEvents),
+      queueDepth: num(st.queueSize),
+      spoolPending: num(st.spoolPending),
+      processorDropped: num(st.processorDropped),
+      filteredEvents: num(st.filteredEvents),
+      outputs: {}
+    };
+    var outs = st.outputs || {};
+    Object.keys(outs).forEach(function (id) {
+      var o = outs[id] || {};
+      p.outputs[id] = {
+        sentEvents: num(o.sentEvents),
+        sendFailures: num(o.sendFailures),
+        queueDepth: num(o.queueDepth),
+        spoolPending: num(o.spoolPending)
+      };
+    });
+    var hist = S.history;
+    if (hist.length && t - num(hist[hist.length - 1].t) < 900) {
+      hist[hist.length - 1] = p;
+    } else {
+      hist.push(p);
+    }
+    while (hist.length > MAX_POINTS) hist.shift();
+  }
+
+  function rateBetween(a, b, key) {
+    if (!a || !b) return 0;
+    var dt = (num(b.t) - num(a.t)) / 1000;
+    if (dt <= 0) return 0;
+    return Math.max(0, (num(b[key]) - num(a[key])) / dt);
+  }
+
+  function latestRates() {
+    var h = S.history;
+    if (h.length < 2) return { read: 0, sent: 0 };
+    var a = h[h.length - 2], b = h[h.length - 1];
+    return {
+      read: rateBetween(a, b, 'readEvents'),
+      sent: rateBetween(a, b, 'sentEvents')
+    };
+  }
+
+  // ---------------- header ----------------
+  function renderHeader() {
+    var h = S.health || {};
+    var st = S.stats || {};
+    var pill = $('healthPill');
+    var dot = $('healthDot');
+    if (S.lastLoad === 0) {
+      pill.className = 'pill';
+      dot.className = 'dot';
+      $('healthText').textContent = '连接中…';
+    } else if (h.status === 'up') {
+      pill.className = 'pill ok';
+      dot.className = 'dot ok';
+      $('healthText').textContent = '运行正常 UP';
+    } else if (h.status === 'degraded') {
+      pill.className = 'pill warn';
+      dot.className = 'dot warn';
+      $('healthText').textContent = '降级 DEGRADED';
+    } else {
+      pill.className = 'pill err';
+      dot.className = 'dot err';
+      $('healthText').textContent = '离线 OFFLINE';
+    }
+    if (st.startTimeMillis) {
+      $('instanceId').textContent = h.instanceId || '-';
+    }
+    $('lastUpdate').textContent = S.lastLoad ? clock(S.lastLoad) : '-';
+    renderUptime();
+  }
+
+  function renderUptime() {
+    var st = S.stats;
+    if (st && st.startTimeMillis) {
+      $('uptime').textContent = fmtDur(Date.now() - num(st.startTimeMillis));
+    } else if (S.health && S.health.uptimeMillis != null) {
+      $('uptime').textContent = fmtDur(num(S.health.uptimeMillis));
+    }
+  }
+
+  // ---------------- KPIs ----------------
+  function setText(id, text) {
+    var el = $(id);
+    if (el) el.textContent = text;
+  }
+
+  function renderKpis() {
+    var st = S.stats || {};
+    var rates = latestRates();
+    setText('kRead', fmt(st.readEvents));
+    setText('kReadSub', '速率 ' + fmtRate(rates.read) + ' /s · 位点保存 ' + fmt(st.registrySaves));
+    setText('kSent', fmt(st.sentEvents));
+    setText('kSentSub', '批次 ' + fmt(st.sentBatches) + ' · 失败 ' + fmt(st.sendFailures) + ' · 重试 ' + fmt(st.retries));
+    var cap = S.config && S.config.queue ? num(S.config.queue.capacity) : 0;
+    setText('kQueue', fmt(st.queueSize));
+    setText('kQueueSub', '容量 ' + fmt(cap) + ' · 占用 ' + (cap ? pct(num(st.queueSize), cap) : '-'));
+    setText('kSpool', fmt(st.spoolPending));
+    setText('kSpoolSub', fmtBytes(st.spoolPendingBytes) + ' · 累计盘存 ' + fmt(st.spooledEvents) + ' 条');
+    setText('kProcDrop', fmt(st.processorDropped));
+    setText('kProcDropSub', '占读取 ' + pct(num(st.processorDropped), num(st.readEvents)) + ' · 整事件丢弃 ' + fmt(st.droppedEvents));
+    setText('kFiltered', fmt(st.filteredEvents));
+    setText('kFilteredSub', '占读取 ' + pct(num(st.filteredEvents), num(st.readEvents)) + ' · 路由规则未命中');
+    setText('kErrors', fmt(st.processorErrors));
+    setText('kErrorsSub', 'JSON 解析失败 ' + fmt(st.jsonParseFailures) + ' · 心跳失败 ' + fmt(st.heartbeatFailures));
+    setText('kFiles', fmt(st.activeFiles));
+    setText('kFilesSub', '读取 ' + fmtRate(rates.read) + ' /s · 投递 ' + fmtRate(rates.sent) + ' /s');
+  }
+
+  // ---------------- outputs ----------------
+  function renderOutputs() {
+    var st = S.stats || {};
+    var outs = st.outputs || {};
+    var ids = Object.keys(outs).sort();
+    var cfgMap = {};
+    ((S.config && S.config.outputs) || []).forEach(function (o) { cfgMap[o.id] = o; });
+    var qcap = S.config && S.config.queue ? num(S.config.queue.capacity) : 0;
+    var spoolCfg = S.config && S.config.spool ? S.config.spool : null;
+    var spoolMax = spoolCfg ? num(spoolCfg.maxBatches) : 0;
+    var spoolOn = !spoolCfg || spoolCfg.enabled !== false;
+
+    $('outputsHint').textContent = ids.length + ' 个输出通道 · 独立队列 / 线程 / 盘存';
+    var grid = $('outputsGrid');
+    if (!ids.length) {
+      grid.innerHTML = '<div class="empty">暂无输出通道</div>';
+      return;
+    }
+    grid.innerHTML = ids.map(function (id) {
+      var o = outs[id] || {};
+      var c = cfgMap[id] || {};
+      var healthy = num(o.consecutiveFailures) === 0;
+      var target = c.target || '-';
+      var failures = num(o.sendFailures);
+      var qp = qcap ? Math.min(100, num(o.queueDepth) / qcap * 100) : 0;
+      var sp = spoolMax ? Math.min(100, num(o.spoolPending) / spoolMax * 100) : 0;
+      var hbFail = num(o.heartbeatFailures);
+      return '<article class="out-card' + (healthy ? '' : ' bad') + '">' +
+        '<div class="out-head">' +
+          '<div class="out-title"><span class="dot ' + (healthy ? 'ok' : 'err') + '"></span>' +
+            '<b>' + esc(id) + '</b><span class="badge">' + esc(c.type || 'output') + '</span></div>' +
+          '<span class="out-health">' + (healthy ? '健康' : '降级') + '</span>' +
+        '</div>' +
+        '<div class="out-target mono" title="' + esc(target) + '">' + esc(target) + '</div>' +
+        '<div class="out-stats">' +
+          stat('已投递', fmt(o.sentEvents), '') +
+          stat('批次', fmt(o.sentBatches), '') +
+          stat('失败', fmt(failures), failures > 0 ? 'warn' : '') +
+          stat('重试', fmt(o.retries), '') +
+          stat('过滤', fmt(o.filteredEvents), '') +
+          stat('丢弃', fmt(o.droppedEvents), num(o.droppedEvents) > 0 ? 'warn' : '') +
+          stat('连续失败', fmt(o.consecutiveFailures), num(o.consecutiveFailures) > 0 ? 'err' : '') +
+          stat('心跳失败', fmt(hbFail), hbFail > 0 ? 'warn' : '') +
+        '</div>' +
+        '<div class="bar-row"><span>队列</span><div class="bar"><i style="width:' + qp.toFixed(1) + '%"></i></div>' +
+          '<span class="mono">' + fmt(o.queueDepth) + (qcap ? ' / ' + fmt(qcap) : '') + '</span></div>' +
+        (spoolOn ? '<div class="bar-row"><span>盘存</span><div class="bar spool"><i style="width:' + sp.toFixed(1) + '%"></i></div>' +
+          '<span class="mono">' + fmt(o.spoolPending) + (spoolMax ? ' / ' + fmt(spoolMax) : '') + ' 批</span></div>' : '') +
+        '<div class="out-foot">' +
+          '<span>最近发送 ' + ago(o.lastSendAtMillis) + '</span>' +
+          '<span>盘存回放 ' + fmt(o.replayedBatches) + ' 批</span>' +
+          '<span>最近错误 ' + ago(o.lastErrorAtMillis) + '</span>' +
+        '</div>' +
+        (o.lastError ? '<div class="out-err" title="' + esc(o.lastError) + '">' + esc(o.lastError) + '</div>' : '') +
+        '<canvas class="spark" data-output="' + esc(id) + '"></canvas>' +
+      '</article>';
+    }).join('');
+
+    var canvases = grid.querySelectorAll('canvas.spark');
+    for (var i = 0; i < canvases.length; i++) {
+      drawSpark(canvases[i], canvases[i].getAttribute('data-output'));
+    }
+  }
+
+  function stat(label, value, cls) {
+    return '<div class="ostat"><div class="l">' + esc(label) + '</div>' +
+      '<div class="v ' + (cls || '') + '">' + esc(value) + '</div></div>';
+  }
+
+  function prepCanvas(cv, cssH) {
+    var dpr = window.devicePixelRatio || 1;
+    var w = Math.max(60, cv.clientWidth || 280);
+    var h = cssH || 36;
+    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+      cv.width = Math.round(w * dpr);
+      cv.height = Math.round(h * dpr);
+    }
+    var ctx = cv.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { ctx: ctx, w: w, h: h };
+  }
+
+  function drawSpark(cv, id) {
+    var pre = prepCanvas(cv, 36);
+    var ctx = pre.ctx, w = pre.w, h = pre.h;
+    ctx.clearRect(0, 0, w, h);
+    var hist = S.history;
+    var vals = [];
+    for (var i = 1; i < hist.length; i++) {
+      var a = hist[i - 1].outputs ? hist[i - 1].outputs[id] : null;
+      var b = hist[i].outputs ? hist[i].outputs[id] : null;
+      if (!a || !b) continue;
+      var dt = (num(hist[i].t) - num(hist[i - 1].t)) / 1000;
+      if (dt > 0) vals.push(Math.max(0, (num(b.sentEvents) - num(a.sentEvents)) / dt));
+    }
+    vals = vals.slice(-90);
+    ctx.strokeStyle = 'rgba(125,156,208,0.2)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, h - 1);
+    ctx.lineTo(w, h - 1);
+    ctx.stroke();
+    if (vals.length < 2) return;
+    var max = Math.max.apply(null, vals);
+    if (max <= 0) max = 1;
+    var pad = 4;
+    function px(idx) { return (idx / (vals.length - 1)) * w; }
+    function py(v) { return h - pad - (v / max) * (h - pad * 2); }
+
+    ctx.beginPath();
+    ctx.moveTo(px(0), py(vals[0]));
+    for (var j = 1; j < vals.length; j++) ctx.lineTo(px(j), py(vals[j]));
+    ctx.lineTo(w, h);
+    ctx.lineTo(0, h);
+    ctx.closePath();
+    var grad = ctx.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0, 'rgba(94,161,255,0.26)');
+    grad.addColorStop(1, 'rgba(94,161,255,0.0)');
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(px(0), py(vals[0]));
+    for (var k = 1; k < vals.length; k++) ctx.lineTo(px(k), py(vals[k]));
+    ctx.strokeStyle = '#5ea1ff';
+    ctx.lineWidth = 1.6;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+  }
+
+  // ---------------- inputs ----------------
+  function renderInputs() {
+    var st = S.stats || {};
+    var statsMap = st.inputs || {};
+    var cfgMap = {};
+    ((S.config && S.config.inputs) || []).forEach(function (x) { cfgMap[x.id] = x; });
+    var ids = Object.keys(cfgMap);
+    Object.keys(statsMap).forEach(function (id) {
+      if (ids.indexOf(id) < 0) ids.push(id);
+    });
+    ids.sort();
+    $('inputsHint').textContent = ids.length + ' 个输入源';
+    var body = $('inputsBody');
+    if (!ids.length) {
+      body.innerHTML = '<tr><td colspan="7" class="empty">暂无输入源</td></tr>';
+      return;
+    }
+    body.innerHTML = ids.map(function (id) {
+      var c = cfgMap[id] || {};
+      var s = statsMap[id] || {};
+      var type = c.type || s.type || 'input';
+      var target = c.listen || c.paths || s.target || '';
+      if (Array.isArray(target)) target = target.join(', ');
+      if (type === 'log' && c.format) target = target + ' [' + c.format + ']';
+      if (type === 'syslog' && c.framing) target = target + ' [' + c.framing + ']';
+      if (type === 'http') target = (s.target || target) + (c.auth ? ' · 鉴权开' : ' · 无鉴权');
+      var procs = c.processors != null ? c.processors : '-';
+      var dropped = num(s.dropped);
+      return '<tr>' +
+        '<td class="idcell mono">' + esc(id) + '</td>' +
+        '<td><span class="badge">' + esc(type) + '</span></td>' +
+        '<td class="target mono" title="' + esc(target) + '">' + esc(target || '-') + '</td>' +
+        '<td class="num">' + esc(procs) + '</td>' +
+        '<td class="num">' + fmt(s.received) + '</td>' +
+        '<td class="num" style="' + (dropped > 0 ? 'color:var(--amber)' : '') + '">' + fmt(s.dropped) + '</td>' +
+        '<td class="num">' + ago(s.lastEventAtMillis) + '</td>' +
+      '</tr>';
+    }).join('');
+  }
+
+  // ---------------- chart ----------------
+  function niceCeil(v) {
+    if (v <= 0) return 1;
+    var exp = Math.pow(10, Math.floor(Math.log10(v)));
+    var f = v / exp;
+    var nf = f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10;
+    return nf * exp;
+  }
+
+  function chartSeries() {
+    var out = [];
+    var hist = S.history;
+    for (var i = 1; i < hist.length; i++) {
+      var dt = (num(hist[i].t) - num(hist[i - 1].t)) / 1000;
+      if (dt <= 0) continue;
+      out.push({
+        t: num(hist[i].t),
+        read: Math.max(0, (num(hist[i].readEvents) - num(hist[i - 1].readEvents)) / dt),
+        sent: Math.max(0, (num(hist[i].sentEvents) - num(hist[i - 1].sentEvents)) / dt)
+      });
+    }
+    return out.slice(-120);
+  }
+
+  function drawChart() {
+    var cv = $('rateChart');
+    var wrap = cv.parentNode;
+    var pre = prepCanvas(cv, wrap.clientHeight || 240);
+    var ctx = pre.ctx, W = pre.w, H = pre.h;
+    ctx.clearRect(0, 0, W, H);
+
+    var series = chartSeries();
+    var padL = 46, padR = 12, padT = 12, padB = 24;
+    var x0 = padL, x1 = W - padR, y0 = padT, y1 = H - padB;
+    S.chartGeom = { series: series, x0: x0, x1: x1, y0: y0, y1: y1 };
+
+    if (!series.length) {
+      ctx.fillStyle = 'rgba(138,154,184,0.75)';
+      ctx.font = '12px -apple-system, "PingFang SC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('等待采样数据…', W / 2, H / 2);
+      $('chartSpan').textContent = '窗口 -';
+      return;
+    }
+
+    var maxV = 1;
+    series.forEach(function (p) { maxV = Math.max(maxV, p.read, p.sent); });
+    maxV = niceCeil(maxV);
+
+    // grid + y labels
+    ctx.font = '11px ui-monospace, Menlo, monospace';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    for (var g = 0; g <= 4; g++) {
+      var gy = y1 - (g / 4) * (y1 - y0);
+      ctx.strokeStyle = g === 0 ? 'rgba(125,156,208,0.28)' : 'rgba(125,156,208,0.12)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x0, gy);
+      ctx.lineTo(x1, gy);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(138,154,184,0.85)';
+      ctx.fillText(fmtRate(maxV * g / 4), x0 - 8, gy);
+    }
+
+    // x labels
+    var ticks = Math.min(5, series.length);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    for (var ti = 0; ti < ticks; ti++) {
+      var idx = Math.round(ti * (series.length - 1) / Math.max(1, ticks - 1));
+      var tx = x0 + (series.length > 1 ? idx / (series.length - 1) : 0) * (x1 - x0);
+      ctx.fillStyle = 'rgba(138,154,184,0.75)';
+      ctx.fillText(clock(series[idx].t), tx, y1 + 7);
+    }
+
+    function line(key, color, fillColor) {
+      ctx.beginPath();
+      for (var i = 0; i < series.length; i++) {
+        var x = x0 + (series.length > 1 ? i / (series.length - 1) : 0) * (x1 - x0);
+        var y = y1 - (series[i][key] / maxV) * (y1 - y0);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      if (fillColor) {
+        ctx.lineTo(x1, y1);
+        ctx.lineTo(x0, y1);
+        ctx.closePath();
+        var grad = ctx.createLinearGradient(0, y0, 0, y1);
+        grad.addColorStop(0, fillColor);
+        grad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = grad;
+        ctx.fill();
+      }
+      ctx.beginPath();
+      for (var j = 0; j < series.length; j++) {
+        var x2 = x0 + (series.length > 1 ? j / (series.length - 1) : 0) * (x1 - x0);
+        var y2 = y1 - (series[j][key] / maxV) * (y1 - y0);
+        if (j === 0) ctx.moveTo(x2, y2); else ctx.lineTo(x2, y2);
+      }
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
+
+    line('read', '#5ea1ff', 'rgba(94,161,255,0.18)');
+    line('sent', '#34d399', 'rgba(52,211,153,0.12)');
+
+    // hover marker
+    if (S.hoverIdx >= 0 && S.hoverIdx < series.length) {
+      var hp = series[S.hoverIdx];
+      var hx = x0 + (series.length > 1 ? S.hoverIdx / (series.length - 1) : 0) * (x1 - x0);
+      ctx.strokeStyle = 'rgba(230,237,249,0.35)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(hx, y0);
+      ctx.lineTo(hx, y1);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      [['read', '#5ea1ff'], ['sent', '#34d399']].forEach(function (pair) {
+        var hy = y1 - (hp[pair[0]] / maxV) * (y1 - y0);
+        ctx.beginPath();
+        ctx.arc(hx, hy, 4, 0, Math.PI * 2);
+        ctx.fillStyle = pair[1];
+        ctx.fill();
+        ctx.strokeStyle = '#0a0f1c';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      });
+      var tip = $('chartTip');
+      tip.style.display = 'block';
+      tip.innerHTML = '<div class="t">' + clock(hp.t) + '</div>' +
+        '<div class="r">读取 ' + fmtRate(hp.read) + ' /s</div>' +
+        '<div class="s">投递 ' + fmtRate(hp.sent) + ' /s</div>';
+      var tipW = tip.offsetWidth || 120;
+      var left = hx + 12;
+      if (left + tipW > W - 4) left = hx - tipW - 12;
+      tip.style.left = Math.max(4, left) + 'px';
+      tip.style.top = Math.max(4, y0 + 6) + 'px';
+    } else {
+      $('chartTip').style.display = 'none';
+    }
+
+    var rates = latestRates();
+    $('legendRead').textContent = fmtRate(rates.read);
+    $('legendSent').textContent = fmtRate(rates.sent);
+    var spanSec = Math.max(0, (series[series.length - 1].t - series[0].t) / 1000);
+    $('chartSpan').textContent = '最近 ' + fmtDur(spanSec * 1000) + ' · ' + series.length + ' 个采样点';
+  }
+
+  // ---------------- config modal ----------------
+  function openConfig() {
+    $('modal').classList.remove('hidden');
+    $('configJson').textContent = '加载中…';
+    fetchJson('/config').then(function (cfg) {
+      S.config = cfg;
+      $('configJson').textContent = JSON.stringify(cfg, null, 2);
+    }).catch(function (e) {
+      $('configJson').textContent = '获取配置失败：' + e.message;
+    });
+  }
+
+  function closeConfig() {
+    $('modal').classList.add('hidden');
+  }
+
+  function copyConfig() {
+    var text = $('configJson').textContent || '';
+    function fallback() {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); toast('配置已复制', 'ok'); }
+      catch (e) { toast('复制失败，请手动选择文本', 'err'); }
+      document.body.removeChild(ta);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { toast('配置已复制', 'ok'); }, fallback);
+    } else {
+      fallback();
+    }
+  }
+
+  // ---------------- reload ----------------
+  function doReload() {
+    var btn = $('reloadBtn');
+    if (btn.disabled) return;
+    btn.disabled = true;
+    btn.textContent = '重载中…';
+    fetch('/reload', { method: 'POST' }).then(function (r) {
+      return r.json().catch(function () { return { ok: false, error: '非 JSON 响应 (HTTP ' + r.status + ')' }; })
+        .then(function (body) { return { httpOk: r.ok, body: body }; });
+    }).then(function (res) {
+      var b = res.body || {};
+      if (res.httpOk && b.ok) {
+        toast('热重载成功' + (b.changed ? '（检测到变更）' : '（配置无变更）') +
+          ' · 输入 ' + (b.inputs != null ? b.inputs : '-'), 'ok');
+        S.config = null;
+        return reloadConfig().then(refreshNow);
+      }
+      toast('热重载失败：' + (b.error || '未知错误'), 'err');
+    }).catch(function (e) {
+      toast('热重载请求失败：' + e.message, 'err');
+    }).finally(function () {
+      btn.disabled = false;
+      btn.textContent = '热重载';
+    });
+  }
+
+  function reloadConfig() {
+    return fetchJson('/config').then(function (c) { S.config = c; })
+      .catch(function () { S.config = null; });
+  }
+
+  // ---------------- refresh loop ----------------
+  function loadHistory() {
+    return fetchJson('/history').then(function (h) {
+      if (h && Array.isArray(h.points) && h.points.length) {
+        S.history = h.points.slice(-MAX_POINTS);
+      }
+      S.historyFetchedAt = Date.now();
+    }).catch(function () { /* 历史端点失败不阻塞主刷新 */ });
+  }
+
+  function refreshNow() {
+    if (S.loading) return Promise.resolve();
+    S.loading = true;
+    return Promise.all([
+      fetchJson('/stats'),
+      fetchJson('/health')
+    ]).then(function (arr) {
+      var st = arr[0], health = arr[1];
+      S.stats = st;
+      S.health = health;
+      S.lastLoad = Date.now();
+      if (!S.config) {
+        return fetchJson('/config').then(function (c) { S.config = c; })
+          .catch(function () { S.config = null; })
+          .then(function () { afterLoad(st); });
+      }
+      afterLoad(st);
+    }).catch(function () {
+      S.lastLoad = 0;
+      renderHeader();
+      $('healthText').textContent = '连接断开';
+    }).finally(function () {
+      S.loading = false;
+    });
+  }
+
+  function afterLoad(st) {
+    appendLivePoint(st, S.lastLoad || Date.now());
+    renderHeader();
+    renderKpis();
+    renderOutputs();
+    renderInputs();
+    drawChart();
+    $('version').textContent = st.version || ((S.config && S.config.version) || '-');
+  }
+
+  function tick() {
+    if (S.paused || document.hidden) return;
+    if (Date.now() - S.historyFetchedAt > 30000) {
+      loadHistory().then(refreshNow);
+    } else {
+      refreshNow();
+    }
+  }
+
+  function boot() {
+    $('pauseBtn').addEventListener('click', function () {
+      S.paused = !S.paused;
+      $('pauseBtn').textContent = S.paused ? '继续刷新' : '暂停刷新';
+      $('pauseBtn').classList.toggle('accent', S.paused);
+      if (!S.paused) refreshNow();
+    });
+    $('refreshBtn').addEventListener('click', function () { refreshNow(); });
+    $('reloadBtn').addEventListener('click', doReload);
+    $('configBtn').addEventListener('click', openConfig);
+    $('closeCfgBtn').addEventListener('click', closeConfig);
+    $('copyCfgBtn').addEventListener('click', copyConfig);
+    $('modal').addEventListener('click', function (e) {
+      if (e.target === $('modal')) closeConfig();
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') closeConfig();
+    });
+
+    var cv = $('rateChart');
+    cv.addEventListener('mousemove', function (e) {
+      var g = S.chartGeom;
+      if (!g || !g.series.length) return;
+      var rect = cv.getBoundingClientRect();
+      var x = e.clientX - rect.left;
+      var ratio = (x - g.x0) / Math.max(1, g.x1 - g.x0);
+      var idx = Math.round(ratio * (g.series.length - 1));
+      idx = Math.max(0, Math.min(g.series.length - 1, idx));
+      if (idx !== S.hoverIdx) {
+        S.hoverIdx = idx;
+        drawChart();
+      }
+    });
+    cv.addEventListener('mouseleave', function () {
+      if (S.hoverIdx !== -1) {
+        S.hoverIdx = -1;
+        drawChart();
+      }
+    });
+
+    window.addEventListener('resize', function () {
+      if (S.stats) {
+        renderOutputs();
+        drawChart();
+      }
+    });
+
+    S.timers.push(setInterval(renderUptime, 1000));
+    S.timers.push(setInterval(tick, POLL_MS));
+
+    loadHistory().then(function () {
+      return refreshNow();
+    }).then(function () {
+      // 首屏完成后再确保一次历史回填（history 为空时用本次 live 点起步）
+      if (S.history.length) drawChart();
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})();
+</script>
+</body>
+</html>

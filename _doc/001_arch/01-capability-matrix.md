@@ -1,10 +1,10 @@
 # 01 · 能力矩阵（对标 Filebeat / Fluent Bit / Vector）
 
-> 口径：2027-01-02，`z-beat 3.1.0`。✅ 已实现；◐ 部分覆盖；— 未内置（见「未做与理由」）。
+> 口径：2027-01-02，`z-beat 3.2.0`。✅ 已实现；◐ 部分覆盖；— 未内置（见「未做与理由」）。
 
 ## 1. 采集输入（Sources）
 
-| 能力 | Filebeat | Fluent Bit | Vector | z-beat 3.0 | 落地说明 |
+| 能力 | Filebeat | Fluent Bit | Vector | z-beat 3.2 | 落地说明 |
 |---|---|---|---|---|---|
 | 文件 tail / 轮转 / 截断 | ✅ | ✅ | ✅ | ✅ | `log` 输入：glob/`**`、fileKey 轮转、size<位点归零、半行冲刷 |
 | 容器行格式（CRI / docker-json） | ✅ | ✅ | ✅ | ✅ | `format: cri / docker-json` |
@@ -22,7 +22,7 @@
 
 ## 2. 处理与解析（Processors）
 
-| 能力 | Filebeat | Fluent Bit | Vector | z-beat 3.0 | 落地说明 |
+| 能力 | Filebeat | Fluent Bit | Vector | z-beat 3.2 | 落地说明 |
 |---|---|---|---|---|---|
 | 条件过滤 / 丢弃 | ✅ | ✅ | ✅ | ✅ | `drop_event` + `when`（all/any/not，7 算子） |
 | include/exclude 行 | ✅ | ✅ | ✅ | ✅ | `include_lines` / `exclude_lines` |
@@ -39,7 +39,7 @@
 
 ## 3. 输出与可靠性（Sinks & Delivery）
 
-| 能力 | Filebeat | Fluent Bit | Vector | z-beat 3.0 | 落地说明 |
+| 能力 | Filebeat | Fluent Bit | Vector | z-beat 3.2 | 落地说明 |
 |---|---|---|---|---|---|
 | 输出端插件 | ✅ | ✅ | ✅ | ◐ | `observer` / `http` / `search(_bulk)` / `file`；Kafka/z-mq 未内置 |
 | 多输出扇出 | ✅ | ✅ | ✅ | ✅ | `outputs[]`；故障域隔离（独立队列/线程/退避/spool） |
@@ -55,7 +55,7 @@
 
 ## 4. 运维面（Operate）
 
-| 能力 | Filebeat | Fluent Bit | Vector | z-beat 3.0 | 落地说明 |
+| 能力 | Filebeat | Fluent Bit | Vector | z-beat 3.2 | 落地说明 |
 |---|---|---|---|---|---|
 | 配置校验（`-t`） | ✅ | ✅ | ✅ | ✅ | 加载期严格校验 + 摘要输出 |
 | 热重载（inputs） | ✅ | ✅ | ✅ | ✅ | SIGHUP / `POST /reload`，运行期指纹变更拒绝 |
@@ -63,8 +63,11 @@
 | 环境变量插值 | ✅ | ✅ | ✅ | ✅ | `${VAR}` / `${VAR:-default}` |
 | 密钥外置 | ✅ | ✅ | ✅ | ✅ | `authTokenEnv/authTokenFile`、口令仅 env/系统属性 |
 | 健康检查 | ✅ | ✅ | ✅ | ✅ | `/health` up/degraded + 每输出明细 |
-| 指标导出 | ✅ | ✅ | ✅ | ✅ | `/metrics` Prometheus 文本（全局 + 每输出标签） |
+| 指标导出 | ✅ | ✅ | ✅ | ✅ | `/metrics` Prometheus 文本（全局 + 每输出 + 每输入标签） |
 | 脱敏配置摘要 | — | — | ✅ | ✅ | `/config` |
+| 前端观测台（内置页面） | 部分（Kibana） | 部分 | 部分（API/Tap） | ✅ | `GET /ui` 自包含单页（零外部资源）：KPI、吞吐曲线、输出通道卡片、输入源表格、热重载与配置弹窗 |
+| 历史时间线 / 趋势采样 | — | — | ✅ | ✅ | `/history` 每 2s 采样、环形 300 点（约 10 分钟），含全局与每输出计数 |
+| 按输入维度统计 | 部分 | ✅ | ✅ | ✅ | `/stats.inputs` + Prometheus `z_beat_input_events_{received,dropped}_total{input}` |
 | 服务化（systemd） | ✅ | ✅ | ✅ | ✅ | `deploy/z-beat.service` |
 
 ## 5. 判定依据与未做项理由
@@ -75,3 +78,5 @@
   因此优先补齐「采集 → 处理 → 可靠多输出 → 观测」主链路，以及组织内已有消费端（`z-observer` 帧协议、`z-search` 的 ES 风格 `_bulk`）。
 - **未做项（Kafka/MQ 输出、Windows Event Log、K8s watch、grok/dissect、限流/去重、DLQ）** 不阻塞现有主链路；
   其中 Kafka/z-mq 输出需要先确定组织内消息队列客户端坐标，grok 需要引入额外模板库依赖，均留作后续版本。
+- **3.2.0 增补**：前端观测台（`/ui`）、历史时间线（`/history`）、按输入统计（`/stats.inputs` + Prometheus 输入标签）。
+  观测台刻意保持单文件内嵌（无 CDN/无构建链），由状态口直接托管，满足内网离线环境直接打开即可观测。
